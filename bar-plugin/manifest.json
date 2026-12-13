@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "dandiaz2210.omagdrive",
   "name": "OmaGDrive",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "author": "Jefersson Diaz",
   "license": "MIT",
   "description": "Control rápido en la barra de Omarchy para las cuentas configuradas en OmaGDrive.",
