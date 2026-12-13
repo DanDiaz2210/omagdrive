@@ -274,7 +274,15 @@ ScrollView {
                 MouseArea {
                   anchors.fill: parent
                   cursorShape: Qt.PointingHandCursor
-                  onClicked: root.selectedRemote = modelData
+                  onClicked: {
+                    if (root.selectedRemote === modelData) {
+                      if (root.accountName === root.detectedEmail) root.accountName = ""
+                      root.selectedRemote = ""
+                      root.detectedEmail = ""
+                    } else {
+                      root.selectedRemote = modelData
+                    }
+                  }
                 }
               }
             }

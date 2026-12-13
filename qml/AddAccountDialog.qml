@@ -253,7 +253,15 @@ Dialog {
             MouseArea {
               anchors.fill: parent
               cursorShape: Qt.PointingHandCursor
-              onClicked: dlg.selectedRemote = modelData
+              onClicked: {
+                if (dlg.selectedRemote === modelData) {
+                  if (dlg.accName === dlg.detectedEmail) dlg.accName = ""
+                  dlg.selectedRemote = ""
+                  dlg.detectedEmail = ""
+                } else {
+                  dlg.selectedRemote = modelData
+                }
+              }
             }
           }
         }
