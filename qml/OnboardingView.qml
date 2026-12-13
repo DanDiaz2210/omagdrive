@@ -15,8 +15,33 @@ ScrollView {
   property int selectedInterval: 5
   property bool autoSyncEnabled: true
   property bool customIntervalOpen: false
-  property string customIntervalText: "7"
+  property string customHoursText: "0"
+  property string customMinutesText: "10"
   readonly property bool isCustomInterval: autoSyncEnabled && selectedInterval !== 5 && selectedInterval !== 15 && selectedInterval !== 30 && selectedInterval !== 60
+
+  function formatIntervalLabel(mins) {
+    var h = Math.floor(mins / 60)
+    var m = mins % 60
+    if (h > 0 && m > 0) return h + "h " + m + "m"
+    if (h > 0) return h + "h"
+    return m + "m"
+  }
+
+  function parsedCustomMinutes() {
+    var h = customHoursText.trim() === "" ? 0 : parseInt(customHoursText, 10)
+    var m = customMinutesText.trim() === "" ? 0 : parseInt(customMinutesText, 10)
+    if (isNaN(h) || isNaN(m) || h < 0 || m < 0 || h > 24 || m > 59) return -1
+    return h * 60 + m
+  }
+
+  function applyCustomInterval(closeEditor) {
+    var total = parsedCustomMinutes()
+    if (total >= 5 && total <= 1440) {
+      autoSyncEnabled = true
+      selectedInterval = total
+      if (closeEditor) customIntervalOpen = false
+    }
+  }
   property string baseLocation: "" // empty = $HOME (always creates <base>/OmaGDrive/<name>)
   property string authMethod: "custom_api" // "custom_api" | "quick"
   property string customClientId: ""
@@ -969,7 +994,7 @@ ScrollView {
               Text {
                 id: onbCustomFreqLbl
                 anchors.centerIn: parent
-                text: root.isCustomInterval ? (root.selectedInterval + " min ✎") : "Personalizado"
+                text: root.isCustomInterval ? (root.formatIntervalLabel(root.selectedInterval) + " ✎") : "Personalizado"
                 color: active ? Theme.accent : Theme.foreground
                 font.family: Theme.fontFamily
                 font.pixelSize: 11
@@ -982,8 +1007,9 @@ ScrollView {
                 onClicked: {
                   root.customIntervalOpen = !root.customIntervalOpen
                   if (root.customIntervalOpen) {
-                    root.customIntervalText = String(root.selectedInterval)
-                    onbCustomFreqField.forceActiveFocus()
+                    root.customHoursText = String(Math.floor(root.selectedInterval / 60))
+                    root.customMinutesText = String(root.selectedInterval % 60)
+                    onbCustomMinField.forceActiveFocus()
                   }
                 }
               }
@@ -993,7 +1019,10 @@ ScrollView {
           RowLayout {
             visible: root.customIntervalOpen
             Layout.fillWidth: true
-            spacing: 8
+            spacing: 6
+
+            readonly property int totalMins: root.parsedCustomMinutes()
+            readonly property bool validTotal: totalMins >= 5 && totalMins <= 1440
 
             Text {
               text: "Cada"
@@ -1003,35 +1032,22 @@ ScrollView {
             }
 
             TextField {
-              id: onbCustomFreqField
-              Layout.preferredWidth: 74
+              id: onbCustomHourField
+              Layout.preferredWidth: 50
               Layout.preferredHeight: 28
               implicitHeight: 28
               topPadding: 0
               bottomPadding: 0
               horizontalAlignment: TextInput.AlignHCenter
               verticalAlignment: TextInput.AlignVCenter
-              text: root.customIntervalText
+              text: root.customHoursText
               inputMethodHints: Qt.ImhDigitsOnly
-              validator: IntValidator { bottom: 1; top: 1440 }
+              validator: IntValidator { bottom: 0; top: 24 }
               onTextEdited: {
-                root.customIntervalText = text
-                var n = parseInt(text, 10)
-                if (!isNaN(n) && n >= 1 && n <= 1440) {
-                  root.autoSyncEnabled = true
-                  root.selectedInterval = n
-                }
+                root.customHoursText = text
+                root.applyCustomInterval(false)
               }
-              onAccepted: {
-                var n = parseInt(text, 10)
-                if (!isNaN(n)) {
-                  var clamped = Math.max(1, Math.min(1440, n))
-                  root.autoSyncEnabled = true
-                  root.selectedInterval = clamped
-                  root.customIntervalText = String(clamped)
-                  root.customIntervalOpen = false
-                }
-              }
+              onAccepted: root.applyCustomInterval(true)
               color: Theme.foreground
               font.family: Theme.monoFamily
               font.pixelSize: 12
@@ -1039,33 +1055,66 @@ ScrollView {
                 radius: 6
                 color: Theme.surfaceDeep
                 border.width: 1
-                border.color: onbCustomFreqField.activeFocus ? Theme.accent : Theme.border
+                border.color: onbCustomHourField.activeFocus ? Theme.accent : Theme.border
               }
             }
 
             Text {
-              text: "minutos (1 – 1440 · máx. 24 h)"
+              text: "h"
               color: Theme.muted
               font.family: Theme.fontFamily
               font.pixelSize: 11
             }
 
+            TextField {
+              id: onbCustomMinField
+              Layout.preferredWidth: 50
+              Layout.preferredHeight: 28
+              implicitHeight: 28
+              topPadding: 0
+              bottomPadding: 0
+              horizontalAlignment: TextInput.AlignHCenter
+              verticalAlignment: TextInput.AlignVCenter
+              text: root.customMinutesText
+              inputMethodHints: Qt.ImhDigitsOnly
+              validator: IntValidator { bottom: 0; top: 59 }
+              onTextEdited: {
+                root.customMinutesText = text
+                root.applyCustomInterval(false)
+              }
+              onAccepted: root.applyCustomInterval(true)
+              color: Theme.foreground
+              font.family: Theme.monoFamily
+              font.pixelSize: 12
+              background: Rectangle {
+                radius: 6
+                color: Theme.surfaceDeep
+                border.width: 1
+                border.color: onbCustomMinField.activeFocus ? Theme.accent : Theme.border
+              }
+            }
+
+            Text {
+              text: "min"
+              color: Theme.muted
+              font.family: Theme.fontFamily
+              font.pixelSize: 11
+            }
+
+            Text {
+              text: parent.validTotal ? "(mín. 5 min · máx. 24 h)" : "Rango: 5 min – 24 h"
+              color: parent.validTotal ? Theme.muted : Theme.yellow
+              font.family: Theme.fontFamily
+              font.pixelSize: 10
+            }
+
             Button {
               Layout.preferredHeight: 28
               text: "Listo"
-              enabled: {
-                var n = parseInt(root.customIntervalText, 10)
-                return !isNaN(n) && n >= 1 && n <= 1440
-              }
+              enabled: parent.validTotal
               font.family: Theme.fontFamily
               font.pixelSize: 11
-              onClicked: {
-                var n = Math.max(1, Math.min(1440, parseInt(root.customIntervalText, 10)))
-                root.autoSyncEnabled = true
-                root.selectedInterval = n
-                root.customIntervalText = String(n)
-                root.customIntervalOpen = false
-              }
+              onClicked: root.applyCustomInterval(true)
               background: Rectangle {
                 radius: 6
                 color: parent.enabled ? Theme.accent : Theme.surfaceDeep

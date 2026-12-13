@@ -12,13 +12,37 @@ ScrollView {
   property bool removeArmed: false
   property bool showExcludes: false
   property bool showCustomSchedule: false
-  property string customScheduleText: ""
+  property string customScheduleHours: "0"
+  property string customScheduleMinutes: "10"
   readonly property bool accountHasCustomInterval: root.account !== null
     && root.account.autoEnabled
     && root.account.intervalMinutes !== 5
     && root.account.intervalMinutes !== 15
     && root.account.intervalMinutes !== 30
     && root.account.intervalMinutes !== 60
+
+  function formatIntervalLabel(mins) {
+    var h = Math.floor(mins / 60)
+    var m = mins % 60
+    if (h > 0 && m > 0) return h + "h " + m + "m"
+    if (h > 0) return h + "h"
+    return m + "m"
+  }
+
+  function parsedCustomScheduleMinutes() {
+    var h = customScheduleHours.trim() === "" ? 0 : parseInt(customScheduleHours, 10)
+    var m = customScheduleMinutes.trim() === "" ? 0 : parseInt(customScheduleMinutes, 10)
+    if (isNaN(h) || isNaN(m) || h < 0 || m < 0 || h > 24 || m > 59) return -1
+    return h * 60 + m
+  }
+
+  function applyCustomSchedule() {
+    var total = parsedCustomScheduleMinutes()
+    if (total >= 5 && total <= 1440 && root.account) {
+      Drive.updateAccountSchedule(root.account.id, true, total)
+      root.showCustomSchedule = false
+    }
+  }
   property string pendingTargetMode: ""
   property var detectedOpenApps: []
   property string renameInput: ""
@@ -882,7 +906,7 @@ ScrollView {
               Text {
                 id: scCustomTxt
                 anchors.centerIn: parent
-                text: root.accountHasCustomInterval ? (root.account.intervalMinutes + "m ✎") : "Personalizado"
+                text: root.accountHasCustomInterval ? (root.formatIntervalLabel(root.account.intervalMinutes) + " ✎") : "Personalizado"
                 color: active ? Theme.accent : Theme.foreground
                 font.family: Theme.fontFamily
                 font.pixelSize: 11
@@ -895,8 +919,9 @@ ScrollView {
                 onClicked: {
                   root.showCustomSchedule = !root.showCustomSchedule
                   if (root.showCustomSchedule && root.account) {
-                    root.customScheduleText = String(root.account.intervalMinutes)
-                    detCustomFreqField.forceActiveFocus()
+                    root.customScheduleHours = String(Math.floor(root.account.intervalMinutes / 60))
+                    root.customScheduleMinutes = String(root.account.intervalMinutes % 60)
+                    detCustomMinField.forceActiveFocus()
                   }
                 }
               }
@@ -906,7 +931,10 @@ ScrollView {
           RowLayout {
             visible: root.showCustomSchedule
             Layout.fillWidth: true
-            spacing: 8
+            spacing: 6
+
+            readonly property int totalMins: root.parsedCustomScheduleMinutes()
+            readonly property bool validTotal: totalMins >= 5 && totalMins <= 1440
 
             Item { Layout.fillWidth: true }
 
@@ -918,25 +946,19 @@ ScrollView {
             }
 
             TextField {
-              id: detCustomFreqField
-              Layout.preferredWidth: 74
+              id: detCustomHourField
+              Layout.preferredWidth: 50
               Layout.preferredHeight: 28
               implicitHeight: 28
               topPadding: 0
               bottomPadding: 0
               horizontalAlignment: TextInput.AlignHCenter
               verticalAlignment: TextInput.AlignVCenter
-              text: root.customScheduleText
+              text: root.customScheduleHours
               inputMethodHints: Qt.ImhDigitsOnly
-              validator: IntValidator { bottom: 1; top: 1440 }
-              onTextEdited: root.customScheduleText = text
-              onAccepted: {
-                var n = parseInt(root.customScheduleText, 10)
-                if (!isNaN(n) && n >= 1 && n <= 1440 && root.account) {
-                  Drive.updateAccountSchedule(root.account.id, true, n)
-                  root.showCustomSchedule = false
-                }
-              }
+              validator: IntValidator { bottom: 0; top: 24 }
+              onTextEdited: root.customScheduleHours = text
+              onAccepted: root.applyCustomSchedule()
               color: Theme.foreground
               font.family: Theme.monoFamily
               font.pixelSize: 12
@@ -944,33 +966,63 @@ ScrollView {
                 radius: 6
                 color: Theme.surfaceDeep
                 border.width: 1
-                border.color: detCustomFreqField.activeFocus ? Theme.accent : Theme.border
+                border.color: detCustomHourField.activeFocus ? Theme.accent : Theme.border
               }
             }
 
             Text {
-              text: "min (1 – 1440)"
+              text: "h"
               color: Theme.muted
               font.family: Theme.fontFamily
               font.pixelSize: 11
             }
 
+            TextField {
+              id: detCustomMinField
+              Layout.preferredWidth: 50
+              Layout.preferredHeight: 28
+              implicitHeight: 28
+              topPadding: 0
+              bottomPadding: 0
+              horizontalAlignment: TextInput.AlignHCenter
+              verticalAlignment: TextInput.AlignVCenter
+              text: root.customScheduleMinutes
+              inputMethodHints: Qt.ImhDigitsOnly
+              validator: IntValidator { bottom: 0; top: 59 }
+              onTextEdited: root.customScheduleMinutes = text
+              onAccepted: root.applyCustomSchedule()
+              color: Theme.foreground
+              font.family: Theme.monoFamily
+              font.pixelSize: 12
+              background: Rectangle {
+                radius: 6
+                color: Theme.surfaceDeep
+                border.width: 1
+                border.color: detCustomMinField.activeFocus ? Theme.accent : Theme.border
+              }
+            }
+
+            Text {
+              text: "min"
+              color: Theme.muted
+              font.family: Theme.fontFamily
+              font.pixelSize: 11
+            }
+
+            Text {
+              text: parent.validTotal ? "(5m – 24h)" : "Rango: 5m – 24h"
+              color: parent.validTotal ? Theme.muted : Theme.yellow
+              font.family: Theme.fontFamily
+              font.pixelSize: 10
+            }
+
             Button {
               Layout.preferredHeight: 28
               text: "Aplicar"
-              enabled: {
-                var n = parseInt(root.customScheduleText, 10)
-                return !isNaN(n) && n >= 1 && n <= 1440
-              }
+              enabled: parent.validTotal
               font.family: Theme.fontFamily
               font.pixelSize: 11
-              onClicked: {
-                var n = parseInt(root.customScheduleText, 10)
-                if (!isNaN(n) && n >= 1 && n <= 1440 && root.account) {
-                  Drive.updateAccountSchedule(root.account.id, true, n)
-                  root.showCustomSchedule = false
-                }
-              }
+              onClicked: root.applyCustomSchedule()
               background: Rectangle {
                 radius: 6
                 color: parent.enabled ? Theme.accent : Theme.surfaceDeep
