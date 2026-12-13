@@ -23,24 +23,78 @@ Item {
   readonly property string configPath: homeDir + "/.config/omagdrive/accounts.json"
 
   property var accounts: []
+  property string selectedId: ""
   property bool popupOpen: false
   property bool localSyncing: false
   property bool externalSyncing: false
   readonly property bool syncing: localSyncing || externalSyncing
+  property string syncMode: "bisync" // "bisync" | "dry-run" | "resync"
   property string syncingName: ""
+  property bool recentSuccess: false
+  property bool resyncConfirmArmed: false
+  property bool autoTimerEnabled: false
+  property bool selectedMounted: false
+  property var logLines: []
+  property string liveSummary: ""
+  property double liveQuotaUsed: -1
+  property double liveQuotaTotal: -1
+  property int clockTick: 0
 
-  readonly property bool hasError: {
+  readonly property var currentAccount: {
+    if (!accounts || accounts.length === 0) return null
+    for (var i = 0; i < accounts.length; i++) {
+      if (accounts[i].id === selectedId) return accounts[i]
+    }
+    return accounts[0]
+  }
+
+  readonly property string effectiveStatus: currentAccount ? String(currentAccount.lastStatus || "idle") : "idle"
+  readonly property double effectiveLastSyncMs: currentAccount ? Number(currentAccount.lastSyncMs || 0) : 0
+  readonly property double effectiveQuotaUsed: liveQuotaUsed >= 0 ? liveQuotaUsed : (currentAccount ? Number(currentAccount.quotaUsed || -1) : -1)
+  readonly property double effectiveQuotaTotal: liveQuotaTotal > 0 ? liveQuotaTotal : (currentAccount ? Number(currentAccount.quotaTotal || -1) : -1)
+  readonly property bool hasQuota: effectiveQuotaUsed >= 0 && effectiveQuotaTotal > 0
+  readonly property real quotaRatio: hasQuota ? Math.max(0, Math.min(1, effectiveQuotaUsed / effectiveQuotaTotal)) : 0
+  readonly property bool hasAnyError: {
     for (var i = 0; i < accounts.length; i++) {
       if (accounts[i].lastStatus === "error") return true
     }
     return false
   }
+
+  readonly property string lastSyncLabel: {
+    var _ = clockTick
+    if (effectiveLastSyncMs <= 0) return "Sin registro"
+    var diffSec = Math.max(0, Math.floor((Date.now() - effectiveLastSyncMs) / 1000))
+    if (diffSec < 60) return "hace unos segundos"
+    var diffMin = Math.floor(diffSec / 60)
+    if (diffMin < 60) return "hace " + diffMin + " min"
+    var diffHr = Math.floor(diffMin / 60)
+    if (diffHr < 24) return "hace " + diffHr + " h"
+    var d = new Date(effectiveLastSyncMs)
+    var hh = (d.getHours() < 10 ? "0" : "") + d.getHours()
+    var mm = (d.getMinutes() < 10 ? "0" : "") + d.getMinutes()
+    return d.getDate() + "/" + (d.getMonth() + 1) + " " + hh + ":" + mm
+  }
+
+  readonly property string statusLine: {
+    if (syncing) {
+      if (syncMode === "dry-run") return "Simulando sincronización…"
+      if (syncMode === "resync") return "Ejecutando recuperación (--resync)…"
+      return "Sincronizando" + (syncingName !== "" ? (" " + syncingName) : "") + "…"
+    }
+    if (!currentAccount) return "Sin cuentas configuradas"
+    if (currentAccount.mode === "mount") {
+      return (selectedMounted ? "Montado bajo demanda" : "Desmontado") + (effectiveLastSyncMs > 0 ? (" · " + lastSyncLabel) : "")
+    }
+    if (effectiveStatus === "error") return "Error · " + lastSyncLabel
+    if (effectiveStatus === "ok") return "Sincronizado · " + lastSyncLabel
+    return "Listo"
+  }
+
   readonly property bool tooltipHovered: visible && opacity > 0 && !popupOpen && barMouse.containsMouse
   readonly property string tooltipText: {
-    var count = accounts.length
-    if (syncing) return "OmaGDrive · Sincronizando" + (syncingName !== "" ? (" " + syncingName) : "") + "…"
-    if (count === 0) return "OmaGDrive · Sin cuentas configuradas\nClic para abrir la app"
-    return "OmaGDrive · " + count + (count === 1 ? " cuenta" : " cuentas")
+    if (accounts.length === 0) return "OmaGDrive · Sin cuentas\nClic para abrir OmaGDrive"
+    return "OmaGDrive · " + statusLine
       + "\nClic izq: Panel · Clic der: Sincronizar · Clic medio: Abrir app"
   }
 
@@ -51,17 +105,79 @@ Item {
     popupOpen = false
   }
 
+  function formatBytes(bytes) {
+    var val = Number(bytes)
+    if (!isFinite(val) || val < 0) return "0 B"
+    var units = ["B", "KB", "MB", "GB", "TB", "PB"]
+    var idx = 0
+    while (val >= 1024 && idx < units.length - 1) {
+      val /= 1024
+      idx += 1
+    }
+    var decimals = idx >= 3 ? 1 : 0
+    return val.toFixed(decimals) + " " + units[idx]
+  }
+
+  function displayPath(path) {
+    var p = String(path || "")
+    if (p.indexOf(homeDir + "/") === 0) return "~" + p.slice(homeDir.length)
+    return p
+  }
+
   function shellSingleQuote(text) {
     return "'" + String(text || "").replace(/'/g, "'\\''") + "'"
+  }
+
+  function sendNotification(title, body, critical) {
+    if (!bar) return
+    var urgency = critical ? "critical" : "normal"
+    bar.run(
+      "notify-send -a 'OmaGDrive' -u " + urgency + " "
+      + shellSingleQuote(title) + " "
+      + shellSingleQuote(body)
+    )
+  }
+
+  function appendLog(line) {
+    var clean = String(line || "").trim()
+    if (clean === "") return
+    clean = clean.replace(/^\d{4}\/\d{2}\/\d{2}\s+\d{2}:\d{2}:\d{2}\s+(INFO|NOTICE|ERROR)\s*:\s*/, "")
+    var next = logLines.concat([clean])
+    if (next.length > 7) next = next.slice(next.length - 7)
+    logLines = next
   }
 
   function loadAccounts(raw) {
     try {
       var parsed = JSON.parse(String(raw || "{}"))
       accounts = Array.isArray(parsed.accounts) ? parsed.accounts : []
+      if (accounts.length > 0) {
+        var found = false
+        for (var i = 0; i < accounts.length; i++) {
+          if (accounts[i].id === selectedId) { found = true; break }
+        }
+        if (!found) selectedId = accounts[0].id
+      } else {
+        selectedId = ""
+      }
+      if (currentAccount && liveSummary === "") {
+        liveSummary = String(currentAccount.lastSummary || "Listo")
+      }
     } catch (e) {
       accounts = []
     }
+  }
+
+  function selectAccount(id) {
+    if (selectedId === id) return
+    selectedId = id
+    resyncConfirmArmed = false
+    resyncConfirmTimer.stop()
+    liveQuotaUsed = -1
+    liveQuotaTotal = -1
+    logLines = []
+    liveSummary = currentAccount ? String(currentAccount.lastSummary || "Listo") : ""
+    refreshAccountRuntime()
   }
 
   function openApp() {
@@ -76,38 +192,117 @@ Item {
     bar.run("xdg-open " + shellSingleQuote(path))
   }
 
+  function refreshAccountRuntime() {
+    if (!currentAccount) return
+    var acc = currentAccount
+    if (!timerCheckProc.running) {
+      var unit = acc.mode === "mount"
+        ? ("omagdrive-mount-" + acc.id + ".service")
+        : ("omagdrive-bisync-" + acc.id + ".timer")
+      timerCheckProc.command = ["bash", "-c", "systemctl --user is-enabled " + shellSingleQuote(unit) + " 2>/dev/null || echo disabled"]
+      timerCheckProc.running = true
+    }
+    if (acc.mode === "mount" && !mountCheckProc.running) {
+      mountCheckProc.command = ["bash", "-c", "findmnt -n -o TARGET " + shellSingleQuote(acc.localPath) + " >/dev/null 2>&1 && echo mounted || echo unmounted"]
+      mountCheckProc.running = true
+    }
+    if (!quotaProc.running) {
+      quotaProc.command = ["bash", "-c", "/usr/bin/rclone about " + shellSingleQuote(acc.remote) + " --json 2>/dev/null | tr -d '\\r\\n'"]
+      quotaProc.running = true
+    }
+  }
+
+  function toggleAutoUnit() {
+    if (!currentAccount || timerToggleProc.running) return
+    var acc = currentAccount
+    var unit = acc.mode === "mount"
+      ? ("omagdrive-mount-" + acc.id + ".service")
+      : ("omagdrive-bisync-" + acc.id + ".timer")
+    var nextEnable = !autoTimerEnabled
+    autoTimerEnabled = nextEnable
+    var action = acc.mode === "mount"
+      ? (nextEnable ? "enable" : "disable")
+      : (nextEnable ? "enable --now" : "disable --now")
+    timerToggleProc.command = [
+      "bash", "-c",
+      "systemctl --user " + action + " " + shellSingleQuote(unit) + " >/dev/null 2>&1 && " + (nextEnable ? "echo enabled" : "echo disabled") + " || echo disabled"
+    ]
+    timerToggleProc.running = true
+  }
+
+  function toggleMount() {
+    if (!currentAccount || !bar) return
+    var acc = currentAccount
+    var unit = "omagdrive-mount-" + acc.id + ".service"
+    if (selectedMounted) {
+      appendLog("Subiendo cambios pendientes y desmontando…")
+      bar.run("systemctl --user stop " + shellSingleQuote(unit))
+    } else {
+      appendLog("Montando unidad en la nube…")
+      bar.run("systemctl --user start " + shellSingleQuote(unit))
+    }
+    mountRecheckTimer.restart()
+  }
+
   function syncPrimary() {
+    if (currentAccount && currentAccount.mode === "bisync") {
+      startSync(currentAccount, "bisync")
+      return
+    }
     for (var i = 0; i < accounts.length; i++) {
       if (accounts[i].mode === "bisync") {
-        syncNow(accounts[i])
+        startSync(accounts[i], "bisync")
         return
       }
     }
     openApp()
   }
 
-  function syncNow(acc) {
-    if (!acc || syncing) return
-    if (acc.mode === "mount") {
-      if (bar) bar.run("systemctl --user start omagdrive-mount-" + acc.id + ".service")
+  function startSync(acc, mode) {
+    if (!acc || syncing) {
+      if (syncing) sendNotification("OmaGDrive", "Ya hay una sincronización en curso", false)
       return
     }
+    var m = mode || "bisync"
+    syncMode = m
+    resyncConfirmArmed = false
+    resyncConfirmTimer.stop()
     localSyncing = true
+    recentSuccess = false
     syncingName = acc.name || "Google Drive"
+    logLines = [
+      m === "dry-run" ? "Iniciando simulación (--dry-run)…"
+        : (m === "resync" ? "Iniciando recuperación (--resync)…" : "Iniciando bisync con Google Drive…")
+    ]
+    liveSummary = logLines[0]
+
     var lock = "/tmp/omagdrive-" + acc.id + ".lock"
+    var extra = m === "dry-run" ? " --dry-run" : (m === "resync" ? " --resync" : "")
     var cmd = "/usr/bin/flock -E 99 -n " + shellSingleQuote(lock)
       + " /usr/bin/rclone bisync " + shellSingleQuote(acc.remote) + " " + shellSingleQuote(acc.localPath)
-      + " --check-first --verbose --fast-list"
+      + " --check-first --verbose --fast-list" + extra
     if (Array.isArray(acc.excludes)) {
       for (var i = 0; i < acc.excludes.length; i++) {
         cmd += " --exclude " + shellSingleQuote(acc.excludes[i])
       }
     }
+    cmd += " 2>&1"
     syncProc.command = ["bash", "-c", cmd]
     syncProc.running = true
   }
 
-  onPopupOpenChanged: if (popupOpen && bar) bar.hideTooltip(root)
+  onPopupOpenChanged: {
+    if (popupOpen) {
+      if (bar) bar.hideTooltip(root)
+      clockTick += 1
+      cfgFile.reload()
+      refreshAccountRuntime()
+    } else {
+      resyncConfirmArmed = false
+      resyncConfirmTimer.stop()
+    }
+  }
+
   Component.onDestruction: if (bar) bar.hideTooltip(root)
 
   FileView {
@@ -117,6 +312,34 @@ Item {
     printErrors: false
     onLoaded: root.loadAccounts(text())
     onFileChanged: reload()
+  }
+
+  Timer {
+    id: recentSuccessTimer
+    interval: 5000
+    repeat: false
+    onTriggered: root.recentSuccess = false
+  }
+
+  Timer {
+    id: resyncConfirmTimer
+    interval: 8000
+    repeat: false
+    onTriggered: root.resyncConfirmArmed = false
+  }
+
+  Timer {
+    id: mountRecheckTimer
+    interval: 1500
+    repeat: false
+    onTriggered: root.refreshAccountRuntime()
+  }
+
+  Timer {
+    interval: 30000
+    repeat: true
+    running: root.effectiveLastSyncMs > 0
+    onTriggered: root.clockTick += 1
   }
 
   // Lightweight probe so bar icon spins while OmaGDrive app or systemd timer is syncing
@@ -135,24 +358,91 @@ Item {
     ]
     stdout: SplitParser {
       onRead: function(line) {
-        root.externalSyncing = String(line || "").trim() === "busy"
+        var wasExt = root.externalSyncing
+        var nowBusy = String(line || "").trim() === "busy"
+        root.externalSyncing = nowBusy
+        if (wasExt && !nowBusy) cfgFile.reload()
+      }
+    }
+  }
+
+  Process {
+    id: quotaProc
+    stdout: SplitParser {
+      onRead: function(line) {
+        var raw = String(line || "").trim()
+        if (raw === "") return
+        try {
+          var data = JSON.parse(raw)
+          if (typeof data.used === "number" && isFinite(data.used)) root.liveQuotaUsed = data.used
+          if (typeof data.total === "number" && isFinite(data.total)) root.liveQuotaTotal = data.total
+        } catch (e) {}
+      }
+    }
+  }
+
+  Process {
+    id: timerCheckProc
+    stdout: SplitParser {
+      onRead: function(line) {
+        root.autoTimerEnabled = String(line || "").trim() === "enabled"
+      }
+    }
+  }
+
+  Process {
+    id: timerToggleProc
+    stdout: SplitParser {
+      onRead: function(line) {
+        root.autoTimerEnabled = String(line || "").trim() === "enabled"
+      }
+    }
+  }
+
+  Process {
+    id: mountCheckProc
+    stdout: SplitParser {
+      onRead: function(line) {
+        root.selectedMounted = String(line || "").trim() === "mounted"
       }
     }
   }
 
   Process {
     id: syncProc
+    stdout: SplitParser {
+      onRead: function(line) {
+        root.appendLog(line)
+      }
+    }
     onExited: function(code) {
+      var mode = root.syncMode
       var label = root.syncingName
       root.localSyncing = false
+      root.syncMode = "bisync"
       root.syncingName = ""
-      if (!root.bar) return
+
       if (code === 0) {
-        root.bar.run("notify-send -a 'OmaGDrive' " + root.shellSingleQuote("OmaGDrive · " + label) + " 'Sincronización completada'")
+        if (mode === "dry-run") {
+          root.liveSummary = "Simulación completada (sin cambios)"
+          root.appendLog("✓ Simulación terminada sin errores.")
+          root.sendNotification("OmaGDrive · " + label, "Simulación completada sin modificar archivos", false)
+        } else {
+          root.liveSummary = mode === "resync" ? "Recuperación (--resync) completada" : "Sincronización completada con éxito"
+          root.recentSuccess = true
+          recentSuccessTimer.restart()
+          root.appendLog(mode === "resync" ? "✓ Recuperación completada." : "✓ Sincronización completada.")
+          root.sendNotification("OmaGDrive · " + label, root.liveSummary, false)
+          if (root.popupOpen) root.refreshAccountRuntime()
+        }
       } else if (code === 99) {
-        root.bar.run("notify-send -a 'OmaGDrive' " + root.shellSingleQuote("OmaGDrive · " + label) + " 'Ya hay una sincronización en curso'")
+        root.liveSummary = "Ya hay una sincronización en curso"
+        root.appendLog("Aviso: otra sincronización está activa.")
+        root.sendNotification("OmaGDrive · " + label, "Ya hay una sincronización en curso", false)
       } else {
-        root.bar.run("notify-send -a 'OmaGDrive' -u critical " + root.shellSingleQuote("OmaGDrive · " + label) + " 'Error al sincronizar. Abre OmaGDrive para detalles.'")
+        root.liveSummary = "Error al sincronizar (código " + code + ")"
+        root.appendLog("✗ Error (código " + code + ").")
+        root.sendNotification("OmaGDrive · " + label, "Error al sincronizar. Revisa el registro o abre OmaGDrive.", true)
       }
     }
   }
@@ -212,7 +502,7 @@ Item {
     }
   }
 
-  // Bar icon: Omarchy-box G (idle/error) OR spinning sync icon (active sync)
+  // Bar icon: Omarchy-box G (idle/error), brief check (just synced), OR spinning sync icon
   Item {
     anchors.centerIn: parent
     width: 16
@@ -222,9 +512,18 @@ Item {
       anchors.centerIn: parent
       width: 14
       height: 14
-      visible: !root.syncing
-      frameColor: root.hasError ? root.urgentColor : root.barFg
-      glyphColor: root.hasError ? root.urgentColor : root.barFg
+      visible: !root.syncing && !root.recentSuccess
+      frameColor: root.hasAnyError ? root.urgentColor : root.barFg
+      glyphColor: root.hasAnyError ? root.urgentColor : root.barFg
+    }
+
+    Text {
+      anchors.centerIn: parent
+      visible: !root.syncing && root.recentSuccess
+      text: "󰅠"
+      color: Commons.Color.accent
+      font.family: root.fontName
+      font.pixelSize: 14
     }
 
     Text {
@@ -259,7 +558,10 @@ Item {
       else if (mouse.button === Qt.RightButton) root.syncPrimary()
       else root.popupOpen = !root.popupOpen
     }
-    onEntered: if (root.bar && !root.popupOpen) root.bar.showTooltip(root, root.tooltipText)
+    onEntered: {
+      root.clockTick += 1
+      if (root.bar && !root.popupOpen) root.bar.showTooltip(root, root.tooltipText)
+    }
     onExited: if (root.bar) root.bar.hideTooltip(root)
   }
 
@@ -270,7 +572,7 @@ Item {
     owner: root
     open: root.popupOpen
     focusTarget: keyCatcher
-    contentWidth: popup.fittedContentWidth(Style.space(304))
+    contentWidth: popup.fittedContentWidth(Style.space(320))
     contentHeight: popup.fittedContentHeight(col.implicitHeight)
 
     Item {
@@ -283,6 +585,7 @@ Item {
       width: parent.width
       spacing: Style.space(10)
 
+      // Header with Omarchy-box G logo, status & last sync time
       Row {
         width: parent.width
         spacing: Style.space(9)
@@ -290,38 +593,65 @@ Item {
         OmaGLogo {
           width: 22
           height: 22
-          frameColor: Commons.Color.accent
+          frameColor: root.syncing ? Commons.Color.accent : (root.effectiveStatus === "error" ? root.urgentColor : Commons.Color.accent)
           glyphColor: root.fg
           anchors.verticalCenter: parent.verticalCenter
         }
 
         Column {
           width: parent.width - Style.space(32)
-          spacing: Style.space(1)
+          spacing: Style.space(2)
 
           Text {
-            text: "OmaGDrive"
+            text: root.currentAccount
+              ? ("OmaGDrive · " + root.currentAccount.name)
+              : "OmaGDrive"
             color: root.fg
             font.family: root.fontName
             font.pixelSize: Style.font.subtitle
             font.bold: true
+            elide: Text.ElideRight
+            width: parent.width
           }
 
           Text {
-            text: root.syncing
-              ? ("Sincronizando" + (root.syncingName !== "" ? (" " + root.syncingName) : "") + "…")
-              : "~/OmaGDrive"
-            color: root.syncing ? Commons.Color.accent : root.fgMuted
+            text: root.statusLine
+            color: root.effectiveStatus === "error" && !root.syncing ? root.urgentColor : (root.syncing ? Commons.Color.accent : root.fgMuted)
             font.family: root.fontName
             font.pixelSize: Style.font.caption
+            elide: Text.ElideRight
+            width: parent.width
           }
         }
       }
 
-      PanelSeparator { foreground: root.fg }
+      // Account switcher pills (shown only when 2+ accounts exist)
+      Flow {
+        visible: root.accounts.length > 1
+        width: parent.width
+        spacing: Style.space(6)
 
+        Repeater {
+          model: root.accounts
+
+          Button {
+            required property var modelData
+            text: modelData.name
+            fontFamily: root.fontName
+            fontSize: Style.font.caption
+            foreground: root.fg
+            bordered: true
+            selected: root.currentAccount && root.currentAccount.id === modelData.id
+            horizontalPadding: Style.space(8)
+            verticalPadding: Style.space(3)
+            onClicked: root.selectAccount(modelData.id)
+          }
+        }
+      }
+
+      // Empty state
       Text {
-        visible: root.accounts.length === 0
+        visible: !root.currentAccount
         width: parent.width
         text: "Aún no hay cuentas configuradas. Abre OmaGDrive para conectar tu primera cuenta."
         color: root.fgMuted
@@ -330,79 +660,282 @@ Item {
         wrapMode: Text.WordWrap
       }
 
-      Repeater {
-        model: root.accounts
+      // Action buttons for active account
+      Row {
+        visible: !!root.currentAccount
+        width: parent.width
+        spacing: Style.space(6)
+        readonly property bool isBisync: root.currentAccount && root.currentAccount.mode !== "mount"
+        readonly property real btnW3: Math.floor((width - spacing * 2) / 3)
+        readonly property real btnW2: Math.floor((width - spacing) / 2)
 
-        BorderSurface {
-          required property var modelData
-          width: col.width
-          height: accRow.implicitHeight + Style.space(12)
-          radius: Style.cornerRadius
-          color: Style.normalFillFor(root.fg, Commons.Color.accent)
-          borderSpec: Border.controlSpec("normal", root.fg, Commons.Color.accent)
+        Button {
+          visible: parent.isBisync
+          width: parent.btnW3
+          text: root.syncing ? "En curso…" : "Sincronizar"
+          fontFamily: root.fontName
+          fontSize: Style.font.bodySmall
+          foreground: root.fg
+          bordered: true
+          selected: root.syncing
+          enabled: !root.syncing
+          opacity: enabled ? 1.0 : 0.6
+          horizontalPadding: Style.space(4)
+          verticalPadding: Style.space(5)
+          onClicked: root.startSync(root.currentAccount, "bisync")
+        }
 
-          Row {
-            id: accRow
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.verticalCenter: parent.verticalCenter
-            anchors.leftMargin: Style.space(8)
-            anchors.rightMargin: Style.space(8)
-            spacing: Style.space(6)
+        Button {
+          visible: parent.isBisync
+          width: parent.btnW3
+          text: "Simular"
+          fontFamily: root.fontName
+          fontSize: Style.font.bodySmall
+          foreground: root.fg
+          bordered: true
+          enabled: !root.syncing
+          opacity: enabled ? 1.0 : 0.45
+          horizontalPadding: Style.space(4)
+          verticalPadding: Style.space(5)
+          onClicked: root.startSync(root.currentAccount, "dry-run")
+        }
 
-            Column {
-              width: parent.width - Style.space(100)
-              spacing: Style.space(1)
-              anchors.verticalCenter: parent.verticalCenter
+        Button {
+          visible: !parent.isBisync
+          width: parent.btnW2
+          text: root.selectedMounted ? "Desmontar" : "Montar"
+          fontFamily: root.fontName
+          fontSize: Style.font.bodySmall
+          foreground: root.fg
+          bordered: true
+          selected: root.selectedMounted
+          horizontalPadding: Style.space(6)
+          verticalPadding: Style.space(5)
+          onClicked: root.toggleMount()
+        }
 
-              Text {
-                width: parent.width
-                text: modelData.name
-                color: root.fg
-                font.family: root.fontName
-                font.pixelSize: Style.font.bodySmall
-                font.bold: true
-                elide: Text.ElideRight
-              }
+        Button {
+          width: parent.isBisync
+            ? (parent.width - parent.btnW3 * 2 - parent.spacing * 2)
+            : (parent.width - parent.btnW2 - parent.spacing)
+          iconText: "󰉋"
+          text: "Carpeta"
+          fontFamily: root.fontName
+          fontSize: Style.font.bodySmall
+          foreground: root.fg
+          bordered: true
+          horizontalPadding: Style.space(4)
+          verticalPadding: Style.space(5)
+          onClicked: if (root.currentAccount) root.openFolder(root.currentAccount.localPath)
+        }
+      }
 
-              Text {
-                width: parent.width
-                text: modelData.mode === "mount" ? "Nube (Mount)" : "Copia local (Bisync)"
-                color: root.fgSubtle
-                font.family: root.fontName
-                font.pixelSize: Style.font.caption
-                elide: Text.ElideRight
-              }
-            }
+      // Safe 2-step --resync recovery (shown ONLY on bisync error)
+      Column {
+        width: parent.width
+        spacing: Style.space(6)
+        visible: !!root.currentAccount && root.currentAccount.mode !== "mount" && root.effectiveStatus === "error" && !root.syncing
 
-            Button {
-              text: modelData.mode === "mount" ? "Montar" : "Sync"
-              fontFamily: root.fontName
-              fontSize: Style.font.caption
-              foreground: root.fg
-              bordered: true
-              enabled: !root.syncing
-              horizontalPadding: Style.space(6)
-              verticalPadding: Style.space(4)
-              anchors.verticalCenter: parent.verticalCenter
-              onClicked: root.syncNow(modelData)
-            }
+        Button {
+          visible: !root.resyncConfirmArmed
+          width: parent.width
+          text: "Recuperar estado (--resync)"
+          fontFamily: root.fontName
+          fontSize: Style.font.bodySmall
+          foreground: root.urgentColor
+          bordered: true
+          horizontalPadding: Style.space(6)
+          verticalPadding: Style.space(5)
+          onClicked: {
+            root.resyncConfirmArmed = true
+            resyncConfirmTimer.restart()
+          }
+        }
 
-            Button {
-              iconText: "󰉋"
-              foreground: root.fg
-              bordered: true
-              horizontalPadding: Style.space(6)
-              verticalPadding: Style.space(4)
-              anchors.verticalCenter: parent.verticalCenter
-              onClicked: root.openFolder(modelData.localPath)
+        Row {
+          visible: root.resyncConfirmArmed
+          width: parent.width
+          spacing: Style.space(6)
+          readonly property real halfW: Math.floor((width - spacing) / 2)
+
+          Button {
+            width: parent.halfW
+            text: "Confirmar --resync"
+            fontFamily: root.fontName
+            fontSize: Style.font.bodySmall
+            foreground: root.urgentColor
+            bordered: true
+            selected: true
+            horizontalPadding: Style.space(4)
+            verticalPadding: Style.space(5)
+            onClicked: root.startSync(root.currentAccount, "resync")
+          }
+
+          Button {
+            width: parent.width - parent.halfW - parent.spacing
+            text: "Cancelar"
+            fontFamily: root.fontName
+            fontSize: Style.font.bodySmall
+            foreground: root.fg
+            bordered: true
+            horizontalPadding: Style.space(4)
+            verticalPadding: Style.space(5)
+            onClicked: {
+              root.resyncConfirmArmed = false
+              resyncConfirmTimer.stop()
             }
           }
         }
       }
 
-      PanelSeparator { foreground: root.fg }
+      // Storage quota bar
+      Column {
+        width: parent.width
+        spacing: Style.space(4)
+        visible: !!root.currentAccount && root.hasQuota
 
+        Item {
+          width: parent.width
+          height: quotaTitle.implicitHeight
+
+          Text {
+            id: quotaTitle
+            anchors.left: parent.left
+            text: "Almacenamiento"
+            color: root.fgSubtle
+            font.family: root.fontName
+            font.pixelSize: Style.font.caption
+          }
+
+          Text {
+            anchors.right: parent.right
+            text: root.formatBytes(root.effectiveQuotaUsed) + " / " + root.formatBytes(root.effectiveQuotaTotal)
+            color: root.fgMuted
+            font.family: root.fontName
+            font.pixelSize: Style.font.caption
+          }
+        }
+
+        Rectangle {
+          width: parent.width
+          height: 4
+          radius: 2
+          color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.16)
+
+          Rectangle {
+            anchors.left: parent.left
+            anchors.top: parent.top
+            anchors.bottom: parent.bottom
+            radius: 2
+            color: root.quotaRatio > 0.9 ? root.urgentColor : root.fg
+            width: root.effectiveQuotaUsed > 0 ? Math.max(4, Math.round(parent.width * root.quotaRatio)) : 0
+
+            Behavior on width {
+              NumberAnimation { duration: 200; easing.type: Easing.OutQuad }
+            }
+          }
+        }
+      }
+
+      PanelSeparator {
+        visible: !!root.currentAccount
+        foreground: root.fg
+      }
+
+      // Sync target path, mode & auto-sync/auto-mount toggle
+      Column {
+        visible: !!root.currentAccount
+        width: parent.width
+        spacing: Style.space(6)
+
+        Text {
+          width: parent.width
+          text: root.currentAccount
+            ? (root.currentAccount.remote + "  ↔  " + root.displayPath(root.currentAccount.localPath))
+            : ""
+          color: root.fgSubtle
+          font.family: root.fontName
+          font.pixelSize: Style.font.caption
+          elide: Text.ElideMiddle
+        }
+
+        Row {
+          width: parent.width
+          spacing: Style.space(8)
+
+          Text {
+            text: root.currentAccount && root.currentAccount.mode === "mount"
+              ? "Montar al iniciar sesión"
+              : ("Sync automático (cada " + (root.currentAccount ? root.currentAccount.intervalMinutes : 5) + " min)")
+            color: root.fg
+            font.family: root.fontName
+            font.pixelSize: Style.font.bodySmall
+            anchors.verticalCenter: parent.verticalCenter
+            width: parent.width - autoUnitSwitch.implicitWidth - Style.space(8)
+            elide: Text.ElideRight
+          }
+
+          ToggleSwitch {
+            id: autoUnitSwitch
+            checked: root.autoTimerEnabled
+            foreground: root.fg
+            anchors.verticalCenter: parent.verticalCenter
+            onToggled: root.toggleAutoUnit()
+          }
+        }
+      }
+
+      PanelSeparator {
+        visible: !!root.currentAccount
+        foreground: root.fg
+      }
+
+      // Live / recent log box
+      BorderSurface {
+        visible: !!root.currentAccount
+        width: parent.width
+        implicitHeight: Math.max(Style.space(42), logCol.implicitHeight + Style.space(14))
+        height: implicitHeight
+        radius: Style.cornerRadius
+        color: Style.normalFillFor(root.fg, Commons.Color.accent)
+        borderSpec: Border.controlSpec("normal", root.fg, Commons.Color.accent)
+
+        Column {
+          id: logCol
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.top: parent.top
+          anchors.margins: Style.space(7)
+          spacing: Style.space(2)
+
+          Text {
+            visible: root.logLines.length === 0
+            width: parent.width
+            text: root.liveSummary !== "" ? root.liveSummary : (root.currentAccount ? String(root.currentAccount.lastSummary || "Listo") : "Listo")
+            color: root.fgMuted
+            font.family: root.fontName
+            font.pixelSize: Style.font.caption
+            wrapMode: Text.WordWrap
+          }
+
+          Repeater {
+            model: root.logLines
+
+            Text {
+              required property string modelData
+              width: logCol.width
+              textFormat: Text.PlainText
+              text: modelData
+              color: root.fgMuted
+              font.family: root.fontName
+              font.pixelSize: Style.font.caption
+              elide: Text.ElideRight
+            }
+          }
+        }
+      }
+
+      // Open full desktop app button
       Button {
         width: parent.width
         text: "Abrir OmaGDrive"
