@@ -286,16 +286,15 @@ void DriveManager::fetchDriveUserEmail(const QString &remoteWithColon, const QSt
   const QString token = readRemoteAccessToken(remoteWithColon);
   if (token.isEmpty()) return;
 
-  QNetworkRequest req(QUrl(QStringLiteral("https://www.googleapis.com/drive/v3/about?fields=user(emailAddress,displayName)")));
-  req.setRawHeader("Authorization", QByteArray("Bearer ") + token.toUtf8());
-  req.setTransferTimeout(6000);
+  const QString curlBin = QStandardPaths::findExecutable(QStringLiteral("curl"));
+  if (curlBin.isEmpty()) return;
 
-  QNetworkReply *reply = m_net.get(req);
-  connect(reply, &QNetworkReply::finished, this, [this, reply, remoteWithColon, accountId]() {
-    const QByteArray body = reply->readAll();
-    const bool ok = (reply->error() == QNetworkReply::NoError);
-    reply->deleteLater();
-    if (!ok) return;
+  auto *proc = new QProcess(this);
+  connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+          this, [this, proc, remoteWithColon, accountId](int exitCode, QProcess::ExitStatus exitStatus) {
+    const QByteArray body = proc->readAllStandardOutput();
+    proc->deleteLater();
+    if (exitStatus != QProcess::NormalExit || exitCode != 0) return;
 
     const QJsonDocument doc = QJsonDocument::fromJson(body);
     if (!doc.isObject()) return;
@@ -312,6 +311,20 @@ void DriveManager::fetchDriveUserEmail(const QString &remoteWithColon, const QSt
     }
     emit remoteEmailResolved(remoteWithColon, email);
   });
+
+  proc->start(curlBin, {
+    QStringLiteral("-sf"),
+    QStringLiteral("--max-time"), QStringLiteral("8"),
+    QStringLiteral("-K"), QStringLiteral("-"),
+    QStringLiteral("https://www.googleapis.com/drive/v3/about?fields=user(emailAddress,displayName)")
+  });
+  if (proc->waitForStarted(1500)) {
+    const QByteArray cfgLine = QByteArray("header = \"Authorization: Bearer ") + token.toUtf8() + QByteArray("\"\n");
+    proc->write(cfgLine);
+    proc->closeWriteChannel();
+  } else {
+    proc->deleteLater();
+  }
 }
 
 void DriveManager::lookupRemoteEmail(const QString &remoteName) {
