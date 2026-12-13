@@ -11,7 +11,6 @@ Dialog {
 
   property string accName: ""
   property string detectedEmail: ""
-  property string remoteName: "gdrive-trabajo"
   property string selectedRemote: ""
   property string mode: "bisync"
   property int intervalMinutes: 15
@@ -27,7 +26,6 @@ Dialog {
   function openFresh() {
     accName = ""
     detectedEmail = ""
-    remoteName = "gdrive-" + (Drive.accountCount + 1)
     selectedRemote = ""
     mode = "bisync"
     intervalMinutes = 15
@@ -162,33 +160,20 @@ Dialog {
       Layout.fillWidth: true
       spacing: 8
 
-      TextField {
-        Layout.preferredWidth: 150
-        text: dlg.remoteName
-        placeholderText: "Nombre remoto"
-        onTextChanged: dlg.remoteName = text
-        color: Theme.foreground
-        font.family: Theme.monoFamily
-        font.pixelSize: 12
-        background: Rectangle {
-          radius: 6
-          color: Theme.surfaceDeep
-          border.width: 1
-          border.color: parent.activeFocus ? Theme.accent : Theme.border
-        }
-      }
-
       Button {
         Layout.fillWidth: true
         text: Drive.oauthRunning
-          ? "Esperando navegador…"
-          : (dlg.usingCustomApi ? "Conectar con API propia (OAuth)" : "Conectar nueva cuenta (OAuth)")
+          ? "Esperando autorización en el navegador…"
+          : (dlg.usingCustomApi ? "Conectar cuenta de Google Drive (API propia)" : "Conectar cuenta de Google Drive")
         enabled: !Drive.oauthRunning && !dlg.apiPairIncomplete
         font.family: Theme.fontFamily
         font.pixelSize: 12
-        onClicked: Drive.startOAuthConnect(dlg.remoteName, dlg.customClientId, dlg.customClientSecret)
+        font.bold: true
+        topPadding: 8
+        bottomPadding: 8
+        onClicked: Drive.startOAuthConnect("", dlg.customClientId, dlg.customClientSecret)
         background: Rectangle {
-          radius: 6
+          radius: 7
           color: parent.hovered ? Theme.surfaceHover : Theme.surface
           border.width: 1
           border.color: Theme.accent
@@ -197,6 +182,29 @@ Dialog {
         contentItem: Text {
           text: parent.text
           color: Theme.accent
+          font: parent.font
+          horizontalAlignment: Text.AlignHCenter
+          verticalAlignment: Text.AlignVCenter
+        }
+      }
+
+      Button {
+        visible: Drive.oauthRunning
+        text: "Cancelar"
+        font.family: Theme.fontFamily
+        font.pixelSize: 11
+        topPadding: 8
+        bottomPadding: 8
+        onClicked: Drive.cancelOAuth()
+        background: Rectangle {
+          radius: 7
+          color: Theme.surface
+          border.width: 1
+          border.color: Theme.border
+        }
+        contentItem: Text {
+          text: parent.text
+          color: Theme.muted
           font: parent.font
           horizontalAlignment: Text.AlignHCenter
           verticalAlignment: Text.AlignVCenter

@@ -9,7 +9,6 @@ ScrollView {
 
   property string selectedRemote: Drive.existingRemotes.length > 0 ? Drive.existingRemotes[0] : ""
   property string detectedEmail: ""
-  property string newRemoteName: "gdrive"
   property string accountName: ""
   property string selectedMode: "bisync" // "bisync" | "mount"
   property int selectedInterval: 5
@@ -260,33 +259,20 @@ ScrollView {
           Layout.fillWidth: true
           spacing: 8
 
-          TextField {
-            id: newRemoteField
-            Layout.preferredWidth: 160
-            text: root.newRemoteName
-            placeholderText: "Nombre remoto (ej. gdrive)"
-            onTextChanged: root.newRemoteName = text
-            color: Theme.foreground
-            font.family: Theme.monoFamily
-            font.pixelSize: 12
-            background: Rectangle {
-              radius: 6
-              color: Theme.surfaceDeep
-              border.width: 1
-              border.color: newRemoteField.activeFocus ? Theme.accent : Theme.border
-            }
-          }
-
           Button {
+            Layout.fillWidth: true
             text: Drive.oauthRunning
-              ? "Esperando navegador…"
-              : (root.usingCustomApi ? "Conectar con API propia" : "Conectar cuenta en el navegador")
+              ? "Esperando autorización en el navegador…"
+              : (root.usingCustomApi ? "Conectar cuenta de Google Drive (API propia)" : "Conectar cuenta de Google Drive")
             enabled: Drive.hasRclone && !Drive.oauthRunning && !root.apiPairIncomplete
             font.family: Theme.fontFamily
             font.pixelSize: 12
-            onClicked: Drive.startOAuthConnect(root.newRemoteName, root.customClientId, root.customClientSecret)
+            font.bold: true
+            topPadding: 9
+            bottomPadding: 9
+            onClicked: Drive.startOAuthConnect("", root.customClientId, root.customClientSecret)
             background: Rectangle {
-              radius: 6
+              radius: 7
               color: parent.hovered ? Theme.surfaceHover : Theme.surfaceDeep
               border.width: 1
               border.color: Theme.accent
@@ -306,9 +292,11 @@ ScrollView {
             text: "Cancelar"
             font.family: Theme.fontFamily
             font.pixelSize: 11
+            topPadding: 9
+            bottomPadding: 9
             onClicked: Drive.cancelOAuth()
             background: Rectangle {
-              radius: 6
+              radius: 7
               color: Theme.surfaceDeep
               border.width: 1
               border.color: Theme.border

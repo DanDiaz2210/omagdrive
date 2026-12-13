@@ -164,6 +164,7 @@ private:
   QString slugify(const QString &input) const;
   QString sanitizeFolderName(const QString &input) const;
   QString sanitizeRemote(const QString &remote) const;
+  QString nextAvailableRemoteName() const;
   QString normalizeRemoteWithColon(const QString &remote) const;
   int findAccountIndex(const QString &id) const;
 

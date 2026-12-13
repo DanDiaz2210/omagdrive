@@ -143,6 +143,19 @@ QString DriveManager::sanitizeRemote(const QString &remote) const {
   return r;
 }
 
+QString DriveManager::nextAvailableRemoteName() const {
+  QSet<QString> used;
+  for (const QString &r : m_existingRemotes) used.insert(sanitizeRemote(r).toLower());
+  for (const auto &acc : m_accounts) used.insert(sanitizeRemote(acc.remote).toLower());
+
+  if (!used.contains(QStringLiteral("gdrive"))) return QStringLiteral("gdrive");
+  int idx = 2;
+  while (used.contains(QStringLiteral("gdrive-%1").arg(idx))) {
+    ++idx;
+  }
+  return QStringLiteral("gdrive-%1").arg(idx);
+}
+
 QString DriveManager::normalizeRemoteWithColon(const QString &remote) const {
   return sanitizeRemote(remote) + QStringLiteral(":");
 }
@@ -675,7 +688,9 @@ void DriveManager::startOAuthConnect(const QString &remoteName, const QString &c
 
   cancelOAuth();
 
-  const QString cleanName = sanitizeRemote(remoteName);
+  const QString cleanName = remoteName.trimmed().isEmpty()
+                                ? nextAvailableRemoteName()
+                                : sanitizeRemote(remoteName);
   const bool usingCustomApi = !cid.isEmpty();
   m_oauthRemote = cleanName + QStringLiteral(":");
   m_oauthStatus = usingCustomApi
