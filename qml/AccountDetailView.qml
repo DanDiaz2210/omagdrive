@@ -11,6 +11,14 @@ ScrollView {
   property bool resyncArmed: false
   property bool removeArmed: false
   property bool showExcludes: false
+  property bool showCustomSchedule: false
+  property string customScheduleText: ""
+  readonly property bool accountHasCustomInterval: root.account !== null
+    && root.account.autoEnabled
+    && root.account.intervalMinutes !== 5
+    && root.account.intervalMinutes !== 15
+    && root.account.intervalMinutes !== 30
+    && root.account.intervalMinutes !== 60
   property string pendingTargetMode: ""
   property var detectedOpenApps: []
   property string renameInput: ""
@@ -62,6 +70,7 @@ ScrollView {
   onAccountChanged: {
     resyncArmed = false
     removeArmed = false
+    showCustomSchedule = false
   }
 
   Timer {
@@ -800,45 +809,80 @@ ScrollView {
         }
 
         // Schedule row (bisync)
-        RowLayout {
+        ColumnLayout {
           visible: root.account && root.account.mode === "bisync"
           Layout.fillWidth: true
           spacing: 8
 
-          Text {
-            text: "Sincronización automática"
-            color: Theme.foreground
-            font.family: Theme.fontFamily
-            font.pixelSize: 12
+          RowLayout {
             Layout.fillWidth: true
-          }
+            spacing: 8
 
-          Repeater {
-            model: [
-              { label: "Manual", auto: false, mins: 5 },
-              { label: "5m", auto: true, mins: 5 },
-              { label: "15m", auto: true, mins: 15 },
-              { label: "30m", auto: true, mins: 30 },
-              { label: "60m", auto: true, mins: 60 }
-            ]
+            Text {
+              text: "Sincronización automática"
+              color: Theme.foreground
+              font.family: Theme.fontFamily
+              font.pixelSize: 12
+              Layout.fillWidth: true
+            }
+
+            Repeater {
+              model: [
+                { label: "Manual", auto: false, mins: 5 },
+                { label: "5m", auto: true, mins: 5 },
+                { label: "15m", auto: true, mins: 15 },
+                { label: "30m", auto: true, mins: 30 },
+                { label: "60m", auto: true, mins: 60 }
+              ]
+
+              Rectangle {
+                required property var modelData
+                readonly property bool active: root.account
+                  && !root.showCustomSchedule
+                  && ((!modelData.auto && !root.account.autoEnabled)
+                      || (modelData.auto && root.account.autoEnabled && root.account.intervalMinutes === modelData.mins))
+
+                height: 26
+                width: scTxt.implicitWidth + 16
+                radius: 6
+                color: active ? Theme.surfaceHover : Theme.surfaceDeep
+                border.width: 1
+                border.color: active ? Theme.accent : Theme.border
+
+                Text {
+                  id: scTxt
+                  anchors.centerIn: parent
+                  text: modelData.label
+                  color: active ? Theme.accent : Theme.foreground
+                  font.family: Theme.fontFamily
+                  font.pixelSize: 11
+                  font.bold: active
+                }
+
+                MouseArea {
+                  anchors.fill: parent
+                  cursorShape: Qt.PointingHandCursor
+                  onClicked: {
+                    root.showCustomSchedule = false
+                    if (root.account) Drive.updateAccountSchedule(root.account.id, modelData.auto, modelData.mins)
+                  }
+                }
+              }
+            }
 
             Rectangle {
-              required property var modelData
-              readonly property bool active: root.account
-                && ((!modelData.auto && !root.account.autoEnabled)
-                    || (modelData.auto && root.account.autoEnabled && root.account.intervalMinutes === modelData.mins))
-
+              readonly property bool active: root.showCustomSchedule || root.accountHasCustomInterval
               height: 26
-              width: scTxt.implicitWidth + 16
+              width: scCustomTxt.implicitWidth + 16
               radius: 6
               color: active ? Theme.surfaceHover : Theme.surfaceDeep
               border.width: 1
               border.color: active ? Theme.accent : Theme.border
 
               Text {
-                id: scTxt
+                id: scCustomTxt
                 anchors.centerIn: parent
-                text: modelData.label
+                text: root.accountHasCustomInterval ? (root.account.intervalMinutes + "m ✎") : "Personalizado"
                 color: active ? Theme.accent : Theme.foreground
                 font.family: Theme.fontFamily
                 font.pixelSize: 11
@@ -848,7 +892,96 @@ ScrollView {
               MouseArea {
                 anchors.fill: parent
                 cursorShape: Qt.PointingHandCursor
-                onClicked: if (root.account) Drive.updateAccountSchedule(root.account.id, modelData.auto, modelData.mins)
+                onClicked: {
+                  root.showCustomSchedule = !root.showCustomSchedule
+                  if (root.showCustomSchedule && root.account) {
+                    root.customScheduleText = String(root.account.intervalMinutes)
+                    detCustomFreqField.forceActiveFocus()
+                  }
+                }
+              }
+            }
+          }
+
+          RowLayout {
+            visible: root.showCustomSchedule
+            Layout.fillWidth: true
+            spacing: 8
+
+            Item { Layout.fillWidth: true }
+
+            Text {
+              text: "Cada"
+              color: Theme.muted
+              font.family: Theme.fontFamily
+              font.pixelSize: 11
+            }
+
+            TextField {
+              id: detCustomFreqField
+              Layout.preferredWidth: 74
+              Layout.preferredHeight: 28
+              implicitHeight: 28
+              topPadding: 0
+              bottomPadding: 0
+              horizontalAlignment: TextInput.AlignHCenter
+              verticalAlignment: TextInput.AlignVCenter
+              text: root.customScheduleText
+              inputMethodHints: Qt.ImhDigitsOnly
+              validator: IntValidator { bottom: 1; top: 1440 }
+              onTextEdited: root.customScheduleText = text
+              onAccepted: {
+                var n = parseInt(root.customScheduleText, 10)
+                if (!isNaN(n) && n >= 1 && n <= 1440 && root.account) {
+                  Drive.updateAccountSchedule(root.account.id, true, n)
+                  root.showCustomSchedule = false
+                }
+              }
+              color: Theme.foreground
+              font.family: Theme.monoFamily
+              font.pixelSize: 12
+              background: Rectangle {
+                radius: 6
+                color: Theme.surfaceDeep
+                border.width: 1
+                border.color: detCustomFreqField.activeFocus ? Theme.accent : Theme.border
+              }
+            }
+
+            Text {
+              text: "min (1 – 1440)"
+              color: Theme.muted
+              font.family: Theme.fontFamily
+              font.pixelSize: 11
+            }
+
+            Button {
+              Layout.preferredHeight: 28
+              text: "Aplicar"
+              enabled: {
+                var n = parseInt(root.customScheduleText, 10)
+                return !isNaN(n) && n >= 1 && n <= 1440
+              }
+              font.family: Theme.fontFamily
+              font.pixelSize: 11
+              onClicked: {
+                var n = parseInt(root.customScheduleText, 10)
+                if (!isNaN(n) && n >= 1 && n <= 1440 && root.account) {
+                  Drive.updateAccountSchedule(root.account.id, true, n)
+                  root.showCustomSchedule = false
+                }
+              }
+              background: Rectangle {
+                radius: 6
+                color: parent.enabled ? Theme.accent : Theme.surfaceDeep
+                opacity: parent.enabled ? 1.0 : 0.45
+              }
+              contentItem: Text {
+                text: parent.text
+                color: Theme.darkMode ? Theme.surfaceDeep : "#ffffff"
+                font: parent.font
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
               }
             }
           }

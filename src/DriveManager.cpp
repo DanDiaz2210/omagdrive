@@ -916,7 +916,7 @@ QString DriveManager::addAccount(
     }
   }
   acc.mode = (mode == QStringLiteral("mount")) ? QStringLiteral("mount") : QStringLiteral("bisync");
-  acc.intervalMinutes = qBound(5, intervalMinutes, 120);
+  acc.intervalMinutes = qBound(1, intervalMinutes, 1440);
   acc.autoEnabled = autoEnabled;
   acc.lastSummary = acc.mode == QStringLiteral("mount")
                         ? QStringLiteral("Listo para montar en la nube")
@@ -1272,7 +1272,7 @@ void DriveManager::updateAccountSchedule(const QString &id, bool autoEnabled, in
   const int idx = findAccountIndex(id);
   if (idx < 0) return;
   m_accounts[idx].autoEnabled = autoEnabled;
-  m_accounts[idx].intervalMinutes = qBound(5, intervalMinutes, 120);
+  m_accounts[idx].intervalMinutes = qBound(1, intervalMinutes, 1440);
   saveConfig();
   syncSystemdUnitsFor(m_accounts[idx]);
   emit accountsChanged();
@@ -1744,17 +1744,16 @@ void DriveManager::syncSystemdUnitsFor(const Account &acc) {
           << "ExecStart=\"" << binPath << "\" --sync \"" << acc.id << "\"\n";
     }
 
-    const QString calendar = (acc.intervalMinutes >= 60)
-                                 ? QStringLiteral("hourly")
-                                 : QStringLiteral("*:0/%1").arg(acc.intervalMinutes);
+    const int mins = qBound(1, acc.intervalMinutes, 1440);
     QFile tf(systemdUserDir() + QStringLiteral("/") + bisyncTimer);
     if (tf.open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate)) {
       QTextStream out(&tf);
       out << "[Unit]\n"
           << "Description=OmaGDrive Bisync Timer (" << acc.name << ")\n\n"
           << "[Timer]\n"
-          << "OnCalendar=" << calendar << "\n"
-          << "Persistent=true\n\n"
+          << "OnStartupSec=1min\n"
+          << "OnUnitInactiveSec=" << mins << "min\n"
+          << "AccuracySec=15s\n\n"
           << "[Install]\n"
           << "WantedBy=timers.target\n";
     }
@@ -2058,7 +2057,7 @@ void DriveManager::loadConfig() {
     acc.remote = o.value(QStringLiteral("remote")).toString();
     acc.localPath = o.value(QStringLiteral("localPath")).toString();
     acc.mode = o.value(QStringLiteral("mode")).toString(QStringLiteral("bisync"));
-    acc.intervalMinutes = qBound(5, o.value(QStringLiteral("intervalMinutes")).toInt(5), 120);
+    acc.intervalMinutes = qBound(1, o.value(QStringLiteral("intervalMinutes")).toInt(5), 1440);
     acc.autoEnabled = o.value(QStringLiteral("autoEnabled")).toBool(true);
     acc.lastStatus = o.value(QStringLiteral("lastStatus")).toString(QStringLiteral("idle"));
     acc.lastSyncMs = static_cast<qint64>(o.value(QStringLiteral("lastSyncMs")).toDouble(0));

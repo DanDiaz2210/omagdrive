@@ -14,6 +14,9 @@ ScrollView {
   property string selectedMode: "bisync" // "bisync" | "mount"
   property int selectedInterval: 5
   property bool autoSyncEnabled: true
+  property bool customIntervalOpen: false
+  property string customIntervalText: "7"
+  readonly property bool isCustomInterval: autoSyncEnabled && selectedInterval !== 5 && selectedInterval !== 15 && selectedInterval !== 30 && selectedInterval !== 60
   property string baseLocation: "" // empty = $HOME (always creates <base>/OmaGDrive/<name>)
   property string authMethod: "custom_api" // "custom_api" | "quick"
   property string customClientId: ""
@@ -893,43 +896,80 @@ ScrollView {
         }
 
         // Frequency selector (for bisync mode)
-        RowLayout {
+        ColumnLayout {
           visible: root.selectedMode === "bisync"
           Layout.fillWidth: true
           spacing: 8
 
-          Text {
-            text: "Frecuencia:"
-            color: Theme.muted
-            font.family: Theme.fontFamily
-            font.pixelSize: 12
-          }
+          Flow {
+            Layout.fillWidth: true
+            spacing: 8
 
-          Repeater {
-            model: [
-              { label: "Manual", auto: false, mins: 5 },
-              { label: "5 min", auto: true, mins: 5 },
-              { label: "15 min", auto: true, mins: 15 },
-              { label: "30 min", auto: true, mins: 30 },
-              { label: "60 min", auto: true, mins: 60 }
-            ]
+            Text {
+              height: 26
+              verticalAlignment: Text.AlignVCenter
+              text: "Frecuencia:"
+              color: Theme.muted
+              font.family: Theme.fontFamily
+              font.pixelSize: 12
+            }
+
+            Repeater {
+              model: [
+                { label: "Manual", auto: false, mins: 5 },
+                { label: "5 min", auto: true, mins: 5 },
+                { label: "15 min", auto: true, mins: 15 },
+                { label: "30 min", auto: true, mins: 30 },
+                { label: "60 min", auto: true, mins: 60 }
+              ]
+
+              Rectangle {
+                required property var modelData
+                readonly property bool active: (!modelData.auto && !root.autoSyncEnabled)
+                  || (modelData.auto && root.autoSyncEnabled && !root.customIntervalOpen && root.selectedInterval === modelData.mins)
+
+                height: 26
+                width: freqLbl.implicitWidth + 18
+                radius: 6
+                color: active ? Theme.surfaceHover : Theme.surfaceDeep
+                border.width: 1
+                border.color: active ? Theme.accent : Theme.border
+
+                Text {
+                  id: freqLbl
+                  anchors.centerIn: parent
+                  text: modelData.label
+                  color: active ? Theme.accent : Theme.foreground
+                  font.family: Theme.fontFamily
+                  font.pixelSize: 11
+                  font.bold: active
+                }
+
+                MouseArea {
+                  anchors.fill: parent
+                  cursorShape: Qt.PointingHandCursor
+                  onClicked: {
+                    root.customIntervalOpen = false
+                    root.autoSyncEnabled = modelData.auto
+                    root.selectedInterval = modelData.mins
+                  }
+                }
+              }
+            }
 
             Rectangle {
-              required property var modelData
-              readonly property bool active: (!modelData.auto && !root.autoSyncEnabled)
-                || (modelData.auto && root.autoSyncEnabled && root.selectedInterval === modelData.mins)
-
+              readonly property bool active: root.customIntervalOpen || root.isCustomInterval
               height: 26
-              width: freqLbl.implicitWidth + 18
+              width: onbCustomFreqLbl.implicitWidth + 18
               radius: 6
               color: active ? Theme.surfaceHover : Theme.surfaceDeep
               border.width: 1
               border.color: active ? Theme.accent : Theme.border
 
               Text {
-                id: freqLbl
+                id: onbCustomFreqLbl
                 anchors.centerIn: parent
-                text: modelData.label
+                text: root.isCustomInterval ? (root.selectedInterval + " min ✎") : "Personalizado"
                 color: active ? Theme.accent : Theme.foreground
                 font.family: Theme.fontFamily
                 font.pixelSize: 11
@@ -940,9 +980,103 @@ ScrollView {
                 anchors.fill: parent
                 cursorShape: Qt.PointingHandCursor
                 onClicked: {
-                  root.autoSyncEnabled = modelData.auto
-                  root.selectedInterval = modelData.mins
+                  root.customIntervalOpen = !root.customIntervalOpen
+                  if (root.customIntervalOpen) {
+                    root.customIntervalText = String(root.selectedInterval)
+                    onbCustomFreqField.forceActiveFocus()
+                  }
                 }
+              }
+            }
+          }
+
+          RowLayout {
+            visible: root.customIntervalOpen
+            Layout.fillWidth: true
+            spacing: 8
+
+            Text {
+              text: "Cada"
+              color: Theme.muted
+              font.family: Theme.fontFamily
+              font.pixelSize: 11
+            }
+
+            TextField {
+              id: onbCustomFreqField
+              Layout.preferredWidth: 74
+              Layout.preferredHeight: 28
+              implicitHeight: 28
+              topPadding: 0
+              bottomPadding: 0
+              horizontalAlignment: TextInput.AlignHCenter
+              verticalAlignment: TextInput.AlignVCenter
+              text: root.customIntervalText
+              inputMethodHints: Qt.ImhDigitsOnly
+              validator: IntValidator { bottom: 1; top: 1440 }
+              onTextEdited: {
+                root.customIntervalText = text
+                var n = parseInt(text, 10)
+                if (!isNaN(n) && n >= 1 && n <= 1440) {
+                  root.autoSyncEnabled = true
+                  root.selectedInterval = n
+                }
+              }
+              onAccepted: {
+                var n = parseInt(text, 10)
+                if (!isNaN(n)) {
+                  var clamped = Math.max(1, Math.min(1440, n))
+                  root.autoSyncEnabled = true
+                  root.selectedInterval = clamped
+                  root.customIntervalText = String(clamped)
+                  root.customIntervalOpen = false
+                }
+              }
+              color: Theme.foreground
+              font.family: Theme.monoFamily
+              font.pixelSize: 12
+              background: Rectangle {
+                radius: 6
+                color: Theme.surfaceDeep
+                border.width: 1
+                border.color: onbCustomFreqField.activeFocus ? Theme.accent : Theme.border
+              }
+            }
+
+            Text {
+              text: "minutos (1 – 1440 · máx. 24 h)"
+              color: Theme.muted
+              font.family: Theme.fontFamily
+              font.pixelSize: 11
+            }
+
+            Button {
+              Layout.preferredHeight: 28
+              text: "Listo"
+              enabled: {
+                var n = parseInt(root.customIntervalText, 10)
+                return !isNaN(n) && n >= 1 && n <= 1440
+              }
+              font.family: Theme.fontFamily
+              font.pixelSize: 11
+              onClicked: {
+                var n = Math.max(1, Math.min(1440, parseInt(root.customIntervalText, 10)))
+                root.autoSyncEnabled = true
+                root.selectedInterval = n
+                root.customIntervalText = String(n)
+                root.customIntervalOpen = false
+              }
+              background: Rectangle {
+                radius: 6
+                color: parent.enabled ? Theme.accent : Theme.surfaceDeep
+                opacity: parent.enabled ? 1.0 : 0.45
+              }
+              contentItem: Text {
+                text: parent.text
+                color: Theme.darkMode ? Theme.surfaceDeep : "#ffffff"
+                font: parent.font
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
               }
             }
           }
