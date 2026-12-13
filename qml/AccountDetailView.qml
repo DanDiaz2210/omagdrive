@@ -11,6 +11,7 @@ ScrollView {
   property bool resyncArmed: false
   property bool removeArmed: false
   property bool showExcludes: false
+  property int clockTick: 0
   property bool showCustomSchedule: false
   property string customScheduleHours: "0"
   property string customScheduleMinutes: "10"
@@ -107,6 +108,13 @@ ScrollView {
     id: removeTimeout
     interval: 8000
     onTriggered: root.removeArmed = false
+  }
+
+  Timer {
+    interval: 30000
+    repeat: true
+    running: root.account !== null && root.account.lastSyncMs > 0
+    onTriggered: root.clockTick += 1
   }
 
   ColumnLayout {
@@ -233,9 +241,11 @@ ScrollView {
 
         Text {
           Layout.fillWidth: true
-          text: root.account
-            ? (root.account.lastSummary + (root.account.lastSyncMs > 0 ? (" · " + Drive.formatRelativeTime(root.account.lastSyncMs)) : ""))
-            : ""
+          text: {
+            var _ = root.clockTick
+            if (!root.account) return ""
+            return root.account.lastSummary + (root.account.lastSyncMs > 0 ? (" · " + Drive.formatRelativeTime(root.account.lastSyncMs)) : "")
+          }
           color: root.account && root.account.lastStatus === "error" ? Theme.red : Theme.muted
           font.family: Theme.fontFamily
           font.pixelSize: 12

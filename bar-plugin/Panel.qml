@@ -64,16 +64,20 @@ Item {
   readonly property string lastSyncLabel: {
     var _ = clockTick
     if (effectiveLastSyncMs <= 0) return "Sin registro"
-    var diffSec = Math.max(0, Math.floor((Date.now() - effectiveLastSyncMs) / 1000))
-    if (diffSec < 60) return "hace unos segundos"
-    var diffMin = Math.floor(diffSec / 60)
-    if (diffMin < 60) return "hace " + diffMin + " min"
-    var diffHr = Math.floor(diffMin / 60)
-    if (diffHr < 24) return "hace " + diffHr + " h"
     var d = new Date(effectiveLastSyncMs)
+    var now = new Date()
     var hh = (d.getHours() < 10 ? "0" : "") + d.getHours()
     var mm = (d.getMinutes() < 10 ? "0" : "") + d.getMinutes()
-    return d.getDate() + "/" + (d.getMonth() + 1) + " " + hh + ":" + mm
+    var exact = hh + ":" + mm
+    var diffSec = Math.max(0, Math.floor((now.getTime() - effectiveLastSyncMs) / 1000))
+    if (diffSec < 60) return exact + " (hace unos segundos)"
+    var diffMin = Math.floor(diffSec / 60)
+    if (diffMin < 60) return exact + " (hace " + diffMin + " min)"
+    var diffHr = Math.floor(diffMin / 60)
+    if (d.getDate() === now.getDate() && d.getMonth() === now.getMonth() && d.getFullYear() === now.getFullYear()) {
+      return exact + " (hace " + diffHr + " h)"
+    }
+    return d.getDate() + "/" + (d.getMonth() + 1) + " " + exact
   }
 
   readonly property string statusLine: {

@@ -1944,7 +1944,12 @@ int DriveManager::runCliUninstall(bool force) {
   removeFileManagerBookmark();
 
   const QString pluginDir = home + QStringLiteral("/.config/omarchy/plugins/dandiaz2210.omagdrive");
-  const QString omarchyBin = QStandardPaths::findExecutable(QStringLiteral("omarchy"));
+  QString omarchyBin = QStandardPaths::findExecutable(QStringLiteral("omarchy"));
+  if (omarchyBin.isEmpty() && QFileInfo::exists(QStringLiteral("/usr/share/omarchy/bin/omarchy"))) {
+    omarchyBin = QStringLiteral("/usr/share/omarchy/bin/omarchy");
+  } else if (omarchyBin.isEmpty() && QFileInfo::exists(home + QStringLiteral("/.local/share/omarchy/bin/omarchy"))) {
+    omarchyBin = home + QStringLiteral("/.local/share/omarchy/bin/omarchy");
+  }
   if (!omarchyBin.isEmpty()) {
     QProcess disableProc;
     disableProc.start(omarchyBin, {QStringLiteral("plugin"), QStringLiteral("disable"), QStringLiteral("dandiaz2210.omagdrive")});
@@ -1995,6 +2000,7 @@ void DriveManager::ensureBarPluginInstalled() const {
   if (srcDir.isEmpty()) return;
 
   const QString dstDir = omarchyCfgDir + QStringLiteral("/plugins/dandiaz2210.omagdrive");
+  const QString enabledMarker = home + QStringLiteral("/.config/omagdrive/.bar-plugin-enabled");
   const bool firstInstall = !QFileInfo::exists(dstDir + QStringLiteral("/manifest.json"));
   QDir().mkpath(dstDir);
 
@@ -2016,8 +2022,28 @@ void DriveManager::ensureBarPluginInstalled() const {
     }
   }
 
-  if (firstInstall) {
-    const QString omarchyBin = QStandardPaths::findExecutable(QStringLiteral("omarchy"));
+  bool alreadyInShell = false;
+  QFile shellFile(omarchyCfgDir + QStringLiteral("/shell.json"));
+  if (shellFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
+    alreadyInShell = QString::fromUtf8(shellFile.readAll()).contains(QStringLiteral("dandiaz2210.omagdrive"));
+  }
+
+  if (alreadyInShell && !QFileInfo::exists(enabledMarker)) {
+    QDir().mkpath(QFileInfo(enabledMarker).absolutePath());
+    QSaveFile mf(enabledMarker);
+    if (mf.open(QIODevice::WriteOnly)) {
+      mf.write("1\n");
+      mf.commit();
+    }
+  }
+
+  if ((firstInstall || !QFileInfo::exists(enabledMarker)) && !alreadyInShell) {
+    QString omarchyBin = QStandardPaths::findExecutable(QStringLiteral("omarchy"));
+    if (omarchyBin.isEmpty() && QFileInfo::exists(QStringLiteral("/usr/share/omarchy/bin/omarchy"))) {
+      omarchyBin = QStringLiteral("/usr/share/omarchy/bin/omarchy");
+    } else if (omarchyBin.isEmpty() && QFileInfo::exists(home + QStringLiteral("/.local/share/omarchy/bin/omarchy"))) {
+      omarchyBin = home + QStringLiteral("/.local/share/omarchy/bin/omarchy");
+    }
     if (!omarchyBin.isEmpty()) {
       QProcess p;
       p.start(omarchyBin, {
@@ -2025,14 +2051,23 @@ void DriveManager::ensureBarPluginInstalled() const {
         QStringLiteral("dandiaz2210.omagdrive"),
         QStringLiteral("--after"), QStringLiteral("omarchy.tray")
       });
-      if (!p.waitForFinished(5000) || p.exitCode() != 0) {
+      bool enabledOk = p.waitForFinished(5000) && p.exitCode() == 0;
+      if (!enabledOk) {
         QProcess fallback;
         fallback.start(omarchyBin, {
           QStringLiteral("plugin"), QStringLiteral("enable"),
           QStringLiteral("dandiaz2210.omagdrive"),
           QStringLiteral("--section"), QStringLiteral("right")
         });
-        fallback.waitForFinished(5000);
+        enabledOk = fallback.waitForFinished(5000) && fallback.exitCode() == 0;
+      }
+      if (enabledOk) {
+        QDir().mkpath(QFileInfo(enabledMarker).absolutePath());
+        QSaveFile mf(enabledMarker);
+        if (mf.open(QIODevice::WriteOnly)) {
+          mf.write("1\n");
+          mf.commit();
+        }
       }
     }
   }
@@ -2127,12 +2162,14 @@ QString DriveManager::formatBytes(double bytes) const {
 
 QString DriveManager::formatRelativeTime(double timestampMs) const {
   if (timestampMs <= 0) return QStringLiteral("Sin registro");
-  const qint64 now = QDateTime::currentMSecsSinceEpoch();
-  const qint64 diffSec = qMax<qint64>(0, (now - static_cast<qint64>(timestampMs)) / 1000);
-  if (diffSec < 60) return QStringLiteral("hace unos segundos");
+  const QDateTime dt = QDateTime::fromMSecsSinceEpoch(static_cast<qint64>(timestampMs));
+  const QDateTime nowDt = QDateTime::currentDateTime();
+  const qint64 diffSec = qMax<qint64>(0, dt.secsTo(nowDt));
+  const QString exactTime = dt.toString(QStringLiteral("HH:mm"));
+  if (diffSec < 60) return QStringLiteral("%1 (hace unos segundos)").arg(exactTime);
   const qint64 diffMin = diffSec / 60;
-  if (diffMin < 60) return QStringLiteral("hace %1 min").arg(diffMin);
+  if (diffMin < 60) return QStringLiteral("%1 (hace %2 min)").arg(exactTime).arg(diffMin);
   const qint64 diffHr = diffMin / 60;
-  if (diffHr < 24) return QStringLiteral("hace %1 h").arg(diffHr);
-  return QDateTime::fromMSecsSinceEpoch(static_cast<qint64>(timestampMs)).toString(QStringLiteral("dd/MM HH:mm"));
+  if (dt.date() == nowDt.date()) return QStringLiteral("%1 (hace %2 h)").arg(exactTime).arg(diffHr);
+  return dt.toString(QStringLiteral("dd/MM HH:mm"));
 }
