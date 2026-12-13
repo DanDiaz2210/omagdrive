@@ -1319,9 +1319,9 @@ void DriveManager::refreshMountStates() {
 void DriveManager::ensureFileManagerBookmark() const {
   const QString uri = QStringLiteral("file://") + QDir::cleanPath(m_rootDir);
 
-  // If the native Folio plugin (~/.config/folio/plugins/omagdrive) is installed,
+  // If the native Folio plugin (~/.local/share/folio/plugins/omagdrive) is installed,
   // remove any plain bookmark from bookmarks.json so OmaGDrive appears once with its custom icon.
-  const QString folioPluginDir = QDir::homePath() + QStringLiteral("/.config/folio/plugins/omagdrive");
+  const QString folioPluginDir = QDir::homePath() + QStringLiteral("/.local/share/folio/plugins/omagdrive");
   const QString folioPath = QDir::homePath() + QStringLiteral("/.config/folio/bookmarks.json");
   if (QFileInfo::exists(folioPluginDir) && QFileInfo::exists(folioPath)) {
     QFile f(folioPath);
@@ -1708,7 +1708,7 @@ int DriveManager::runCliUninstall(bool force) {
     out << "✓ Eliminado plugin de barra: " << pluginDir << "\n";
   }
 
-  const QString folioPluginDir = home + QStringLiteral("/.config/folio/plugins/omagdrive");
+  const QString folioPluginDir = home + QStringLiteral("/.local/share/folio/plugins/omagdrive");
   if (QFileInfo::exists(folioPluginDir)) {
     QDir(folioPluginDir).removeRecursively();
     out << "✓ Eliminado plugin de Folio: " << folioPluginDir << "\n";
