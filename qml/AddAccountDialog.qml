@@ -104,7 +104,7 @@ Dialog {
       }
 
       Button {
-        text: "Cambiar disco…"
+        text: "Cambiar ubicación…"
         font.family: Theme.fontFamily
         font.pixelSize: 10
         leftPadding: 8
@@ -693,7 +693,7 @@ Dialog {
 
   FolderDialog {
     id: dlgFolderDialog
-    title: "Elige el disco o carpeta base (se creará /OmaGDrive dentro)"
+    title: "Elige la ubicación base (se creará /OmaGDrive dentro)"
     onAccepted: {
       var local = Drive.urlToLocalPath(selectedFolder)
       if (local !== "") dlg.baseLocation = local

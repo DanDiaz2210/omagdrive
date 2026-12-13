@@ -710,7 +710,7 @@ ScrollView {
               }
 
               Button {
-                text: "Cambiar disco…"
+                text: "Cambiar ubicación…"
                 font.family: Theme.fontFamily
                 font.pixelSize: 11
                 leftPadding: 10
@@ -1003,7 +1003,7 @@ ScrollView {
 
   FolderDialog {
     id: onbFolderDialog
-    title: "Elige el disco o carpeta base (se creará /OmaGDrive dentro)"
+    title: "Elige la ubicación base (se creará /OmaGDrive dentro)"
     onAccepted: {
       var local = Drive.urlToLocalPath(selectedFolder)
       if (local !== "") root.baseLocation = local
