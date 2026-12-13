@@ -69,14 +69,8 @@ Dialog {
     errorText = ""
     Drive.refreshEnvironment()
     authMethod = "custom_api"
-    if (Drive.hasSavedCustomApi) {
-      var saved = Drive.firstSavedCustomApi()
-      customClientId = saved.clientId ? saved.clientId : ""
-      customClientSecret = saved.clientSecret ? saved.clientSecret : ""
-    } else {
-      customClientId = ""
-      customClientSecret = ""
-    }
+    customClientId = ""
+    customClientSecret = ""
     open()
   }
 
