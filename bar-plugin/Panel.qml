@@ -1035,60 +1035,81 @@ Item {
           }
         }
 
-        // Quick & custom sync frequency selector (bisync mode)
-        Flow {
+        // Quick & custom sync frequency selector (bisync mode) — 2 centered rows
+        Column {
           visible: !!root.currentAccount && root.currentAccount.mode !== "mount"
           width: parent.width
           spacing: Style.space(5)
 
-          Repeater {
-            model: [
-              { label: "Manual", auto: false, mins: 5 },
-              { label: "5m", auto: true, mins: 5 },
-              { label: "15m", auto: true, mins: 15 },
-              { label: "30m", auto: true, mins: 30 },
-              { label: "60m", auto: true, mins: 60 }
-            ]
+          Row {
+            anchors.horizontalCenter: parent.horizontalCenter
+            spacing: Style.space(6)
+
+            Repeater {
+              model: [
+                { label: "5m", mins: 5 },
+                { label: "15m", mins: 15 },
+                { label: "30m", mins: 30 },
+                { label: "60m", mins: 60 }
+              ]
+
+              Button {
+                required property var modelData
+                readonly property bool active: !root.showCustomSchedule
+                  && root.autoTimerEnabled
+                  && root.currentIntervalMins === modelData.mins
+                text: modelData.label
+                fontFamily: root.fontName
+                fontSize: Style.font.caption
+                foreground: root.fg
+                bordered: true
+                selected: active
+                horizontalPadding: Style.space(10)
+                verticalPadding: Style.space(3)
+                onClicked: root.applySchedule(true, modelData.mins)
+              }
+            }
+          }
+
+          Row {
+            anchors.horizontalCenter: parent.horizontalCenter
+            spacing: Style.space(6)
 
             Button {
-              required property var modelData
-              readonly property bool active: !root.showCustomSchedule && (
-                (!modelData.auto && !root.autoTimerEnabled)
-                || (modelData.auto && root.autoTimerEnabled && root.currentIntervalMins === modelData.mins)
-              )
-              text: modelData.label
+              readonly property bool active: !root.showCustomSchedule && !root.autoTimerEnabled
+              text: "Manual"
               fontFamily: root.fontName
               fontSize: Style.font.caption
               foreground: root.fg
               bordered: true
               selected: active
-              horizontalPadding: Style.space(7)
+              horizontalPadding: Style.space(10)
               verticalPadding: Style.space(3)
-              onClicked: root.applySchedule(modelData.auto, modelData.mins)
+              onClicked: root.applySchedule(false, root.currentIntervalMins)
             }
-          }
 
-          Button {
-            text: root.currentHasCustomInterval ? (root.formatIntervalLabel(root.currentIntervalMins) + " ✎") : "Personalizado"
-            fontFamily: root.fontName
-            fontSize: Style.font.caption
-            foreground: root.fg
-            bordered: true
-            selected: root.showCustomSchedule || root.currentHasCustomInterval
-            horizontalPadding: Style.space(7)
-            verticalPadding: Style.space(3)
-            onClicked: {
-              root.showCustomSchedule = !root.showCustomSchedule
-              if (root.showCustomSchedule) {
-                root.customHoursText = String(Math.floor(root.currentIntervalMins / 60))
-                root.customMinutesText = String(root.currentIntervalMins % 60)
-                panelMinInput.forceActiveFocus()
+            Button {
+              text: root.currentHasCustomInterval ? (root.formatIntervalLabel(root.currentIntervalMins) + " ✎") : "Personalizado"
+              fontFamily: root.fontName
+              fontSize: Style.font.caption
+              foreground: root.fg
+              bordered: true
+              selected: root.showCustomSchedule || root.currentHasCustomInterval
+              horizontalPadding: Style.space(10)
+              verticalPadding: Style.space(3)
+              onClicked: {
+                root.showCustomSchedule = !root.showCustomSchedule
+                if (root.showCustomSchedule) {
+                  root.customHoursText = String(Math.floor(root.currentIntervalMins / 60))
+                  root.customMinutesText = String(root.currentIntervalMins % 60)
+                  panelMinInput.forceActiveFocus()
+                }
               }
             }
           }
         }
 
-        // Inline Hours + Minutes editor inside popup
+        // Inline Hours + Minutes editor inside popup (centered)
         Column {
           visible: !!root.currentAccount && root.currentAccount.mode !== "mount" && root.showCustomSchedule
           width: parent.width
@@ -1098,7 +1119,7 @@ Item {
           readonly property bool validTotal: totalMins >= 5 && totalMins <= 1440
 
           Row {
-            width: parent.width
+            anchors.horizontalCenter: parent.horizontalCenter
             spacing: Style.space(5)
 
             Text {
@@ -1192,6 +1213,7 @@ Item {
 
           Text {
             width: parent.width
+            horizontalAlignment: Text.AlignHCenter
             text: parent.validTotal ? "Rango permitido: 5 min – 24 h" : "Ingresa entre 5 min y 24 h (máx. 24 h 0 min)"
             color: parent.validTotal ? root.fgSubtle : root.urgentColor
             font.family: root.fontName
