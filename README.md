@@ -25,17 +25,37 @@ Aplicación nativa de escritorio (**C++ + Qt Quick**) para gestionar **Google Dr
 
 ---
 
+## Instalación rápida (en línea)
+
+Instala o actualiza **OmaGDrive** en Arch / Omarchy con un solo comando:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/DanDiaz2210/omagdrive/main/install.sh | bash
+```
+
+El instalador verifica e instala automáticamente las dependencias de compilación faltantes (`git`, `cmake`, `make`, `gcc`, `qt6-base`, `qt6-declarative`), descarga el código en una carpeta temporal, compila en modo `Release` e instala en `~/.local`. Para actualizar en el futuro, vuelve a ejecutar el mismo comando.
+
+Luego abre **OmaGDrive** desde el lanzador de aplicaciones de Omarchy o ejecutando `omagdrive`. Al abrirse por primera vez, registrará automáticamente el plugin en la barra superior de Omarchy.
+
+---
+
 ## Compilar e instalar localmente
 
-Dependencias de compilación en Arch / Omarchy: `cmake`, `qt6-base`, `qt6-declarative`.
+Si prefieres clonar el repositorio manualmente:
+
+```bash
+git clone https://github.com/DanDiaz2210/omagdrive.git
+cd omagdrive
+./install.sh
+```
+
+O compilar paso a paso con CMake (requiere `cmake`, `make`, `gcc`, `qt6-base`, `qt6-declarative`):
 
 ```bash
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j"$(nproc)"
 cmake --install build --prefix ~/.local
 ```
-
-Luego abre **OmaGDrive** desde el lanzador de aplicaciones de Omarchy o ejecutando `omagdrive`. Al abrirse por primera vez, registrará automáticamente el plugin en la barra superior de Omarchy.
 
 ---
 
