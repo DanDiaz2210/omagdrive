@@ -142,6 +142,9 @@ private:
   bool clearFolderContentsSafely(const QString &dirPath) const;
 
   bool isPathMounted(const QString &path) const;
+  void ensureFileManagerBookmark() const;
+  void removeFileManagerBookmark() const;
+  void pollMountCompletion(const QString &id, int attemptsLeft);
   void syncSystemdUnitsFor(const Account &acc);
   void removeSystemdUnitsFor(const QString &id);
   void runSystemctl(const QStringList &args) const;

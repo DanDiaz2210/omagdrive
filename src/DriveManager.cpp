@@ -24,6 +24,7 @@ DriveManager::DriveManager(QObject *parent)
       m_rootDir(QDir::homePath() + QStringLiteral("/OmaGDrive")) {
   QDir().mkpath(m_rootDir);
   loadConfig();
+  if (!m_accounts.isEmpty()) ensureFileManagerBookmark();
   refreshEnvironment();
   refreshMountStates();
 
@@ -459,6 +460,7 @@ QString DriveManager::addAccount(
 
   QDir().mkpath(m_rootDir);
   QDir().mkpath(acc.localPath);
+  ensureFileManagerBookmark();
 
   m_accounts.append(acc);
   m_selectedAccountId = acc.id;
@@ -832,26 +834,50 @@ void DriveManager::mountAccount(const QString &id) {
 
   Account &acc = m_accounts[idx];
   QDir().mkpath(acc.localPath);
+  ensureFileManagerBookmark();
   syncSystemdUnitsFor(acc);
+
+  acc.busy = true;
+  acc.busyMode = QStringLiteral("mount");
+  acc.lastSummary = QStringLiteral("Montando unidad en la nube…");
+  appendAccountLog(acc, QStringLiteral("Conectando con Google Drive y montando unidad…"));
+  emit accountsChanged();
 
   const QString unit = QStringLiteral("omagdrive-mount-%1.service").arg(acc.id);
   runSystemctl({QStringLiteral("--user"), QStringLiteral("start"), unit});
 
-  QTimer::singleShot(900, this, [this, id]() {
+  pollMountCompletion(id, 40); // poll every 300ms up to 12 seconds
+}
+
+void DriveManager::pollMountCompletion(const QString &id, int attemptsLeft) {
+  QTimer::singleShot(300, this, [this, id, attemptsLeft]() {
     refreshMountStates();
     const int i = findAccountIndex(id);
     if (i < 0) return;
+
     if (m_accounts[i].mounted) {
+      m_accounts[i].busy = false;
+      m_accounts[i].busyMode.clear();
       m_accounts[i].lastStatus = QStringLiteral("ok");
       m_accounts[i].lastSyncMs = QDateTime::currentMSecsSinceEpoch();
       m_accounts[i].lastSummary = QStringLiteral("Montado bajo demanda en %1").arg(m_accounts[i].localPath);
       appendAccountLog(m_accounts[i], QStringLiteral("✓ Unidad montada con caché VFS."));
       sendNotification(QStringLiteral("OmaGDrive · %1").arg(m_accounts[i].name), QStringLiteral("Disco montado correctamente"), false);
-    } else {
-      m_accounts[i].lastStatus = QStringLiteral("error");
-      m_accounts[i].lastSummary = QStringLiteral("No se pudo montar la unidad. Revisa rclone/fuse3.");
-      appendAccountLog(m_accounts[i], QStringLiteral("✗ Falló el montaje de la unidad."));
+      saveConfig();
+      emit accountsChanged();
+      return;
     }
+
+    if (attemptsLeft > 1) {
+      pollMountCompletion(id, attemptsLeft - 1);
+      return;
+    }
+
+    m_accounts[i].busy = false;
+    m_accounts[i].busyMode.clear();
+    m_accounts[i].lastStatus = QStringLiteral("error");
+    m_accounts[i].lastSummary = QStringLiteral("No se pudo montar la unidad tras 12s. Revisa rclone/fuse3.");
+    appendAccountLog(m_accounts[i], QStringLiteral("✗ Falló el montaje de la unidad."));
     saveConfig();
     emit accountsChanged();
   });
@@ -908,26 +934,136 @@ void DriveManager::refreshQuota(const QString &id) {
 
 bool DriveManager::isPathMounted(const QString &path) const {
   QFile f(QStringLiteral("/proc/mounts"));
-  if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) return false;
+  if (!f.open(QIODevice::ReadOnly)) return false;
+  // /proc/mounts is a 0-byte virtual file in procfs, so readAll() must be used instead of QTextStream::atEnd().
+  const QString content = QString::fromUtf8(f.readAll());
   const QString target = QDir::cleanPath(path);
-  QTextStream in(&f);
-  while (!in.atEnd()) {
-    const QStringList parts = in.readLine().split(' ');
-    if (parts.size() >= 2 && QDir::cleanPath(parts[1]) == target) return true;
+  for (const QString &line : content.split('\n', Qt::SkipEmptyParts)) {
+    const QStringList parts = line.split(' ');
+    if (parts.size() < 2) continue;
+    QString mountPoint = parts[1];
+    mountPoint.replace(QStringLiteral("\\040"), QStringLiteral(" "));
+    if (QDir::cleanPath(mountPoint) == target) return true;
   }
   return false;
 }
 
 void DriveManager::refreshMountStates() {
   bool changed = false;
+  bool shouldSave = false;
   for (auto &acc : m_accounts) {
     const bool m = isPathMounted(acc.localPath);
     if (acc.mounted != m) {
       acc.mounted = m;
       changed = true;
     }
+    if (m && acc.mode == QStringLiteral("mount") && acc.lastStatus != QStringLiteral("ok") && !acc.busy) {
+      acc.lastStatus = QStringLiteral("ok");
+      if (acc.lastSyncMs <= 0) acc.lastSyncMs = QDateTime::currentMSecsSinceEpoch();
+      acc.lastSummary = QStringLiteral("Montado bajo demanda en %1").arg(acc.localPath);
+      changed = true;
+      shouldSave = true;
+    }
   }
+  if (shouldSave) saveConfig();
   if (changed) emit accountsChanged();
+}
+
+void DriveManager::ensureFileManagerBookmark() const {
+  const QString uri = QStringLiteral("file://") + QDir::cleanPath(m_rootDir);
+
+  // 1) Omarchy Folio sidebar bookmark (~/.config/folio/bookmarks.json)
+  const QString folioPath = QDir::homePath() + QStringLiteral("/.config/folio/bookmarks.json");
+  if (QFileInfo::exists(folioPath)) {
+    QFile f(folioPath);
+    if (f.open(QIODevice::ReadOnly | QIODevice::Text)) {
+      const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
+      f.close();
+      if (doc.isArray()) {
+        QJsonArray arr = doc.array();
+        bool exists = false;
+        for (const QJsonValue &v : arr) {
+          if (v.toObject().value(QStringLiteral("uri")).toString() == uri) {
+            exists = true;
+            break;
+          }
+        }
+        if (!exists) {
+          QJsonObject item;
+          item.insert(QStringLiteral("label"), QStringLiteral("OmaGDrive"));
+          item.insert(QStringLiteral("uri"), uri);
+          arr.append(item);
+          QSaveFile out(folioPath);
+          if (out.open(QIODevice::WriteOnly | QIODevice::Text)) {
+            out.write(QJsonDocument(arr).toJson(QJsonDocument::Indented));
+            out.commit();
+          }
+        }
+      }
+    }
+  }
+
+  // 2) GTK file dialogs / Nautilus bookmark (~/.config/gtk-3.0/bookmarks)
+  const QString gtkPath = QDir::homePath() + QStringLiteral("/.config/gtk-3.0/bookmarks");
+  const QString gtkLine = uri + QStringLiteral(" OmaGDrive");
+  QString content;
+  QFile gf(gtkPath);
+  if (gf.open(QIODevice::ReadOnly | QIODevice::Text)) {
+    content = QString::fromUtf8(gf.readAll());
+    gf.close();
+  }
+  if (!content.contains(uri)) {
+    QDir().mkpath(QFileInfo(gtkPath).absolutePath());
+    QSaveFile out(gtkPath);
+    if (out.open(QIODevice::WriteOnly | QIODevice::Text)) {
+      if (!content.isEmpty() && !content.endsWith('\n')) content += '\n';
+      content += gtkLine + '\n';
+      out.write(content.toUtf8());
+      out.commit();
+    }
+  }
+}
+
+void DriveManager::removeFileManagerBookmark() const {
+  const QString uri = QStringLiteral("file://") + QDir::cleanPath(m_rootDir);
+
+  const QString folioPath = QDir::homePath() + QStringLiteral("/.config/folio/bookmarks.json");
+  if (QFileInfo::exists(folioPath)) {
+    QFile f(folioPath);
+    if (f.open(QIODevice::ReadOnly | QIODevice::Text)) {
+      const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
+      f.close();
+      if (doc.isArray()) {
+        QJsonArray next;
+        for (const QJsonValue &v : doc.array()) {
+          if (v.toObject().value(QStringLiteral("uri")).toString() != uri) next.append(v);
+        }
+        QSaveFile out(folioPath);
+        if (out.open(QIODevice::WriteOnly | QIODevice::Text)) {
+          out.write(QJsonDocument(next).toJson(QJsonDocument::Indented));
+          out.commit();
+        }
+      }
+    }
+  }
+
+  const QString gtkPath = QDir::homePath() + QStringLiteral("/.config/gtk-3.0/bookmarks");
+  if (QFileInfo::exists(gtkPath)) {
+    QFile gf(gtkPath);
+    if (gf.open(QIODevice::ReadOnly | QIODevice::Text)) {
+      const QStringList lines = QString::fromUtf8(gf.readAll()).split('\n');
+      gf.close();
+      QStringList kept;
+      for (const QString &l : lines) {
+        if (!l.startsWith(uri)) kept.append(l);
+      }
+      QSaveFile out(gtkPath);
+      if (out.open(QIODevice::WriteOnly | QIODevice::Text)) {
+        out.write(kept.join('\n').toUtf8());
+        out.commit();
+      }
+    }
+  }
 }
 
 void DriveManager::openAccountFolder(const QString &id) {
@@ -1172,6 +1308,7 @@ int DriveManager::runCliUninstall(bool force) {
 
   QDir(home + QStringLiteral("/.config/omagdrive")).removeRecursively();
   out << "✓ Eliminada configuración: ~/.config/omagdrive\n";
+  removeFileManagerBookmark();
 
   const QString pluginDir = home + QStringLiteral("/.config/omarchy/plugins/dandiaz2210.omagdrive");
   if (QFileInfo::exists(pluginDir)) {

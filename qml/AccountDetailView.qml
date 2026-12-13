@@ -250,7 +250,9 @@ ScrollView {
                 ? "Simulación de cambios (--dry-run)"
                 : (root.account && root.account.busyMode === "switch-to-mount"
                   ? "Sincronización final antes de pasar a nube"
-                  : "Sincronizando archivos"))
+                  : (root.account && root.account.busyMode === "mount"
+                    ? "Conectando con Google Drive…"
+                    : "Sincronizando archivos")))
             color: Theme.foreground
             font.family: Theme.fontFamily
             font.pixelSize: 12
