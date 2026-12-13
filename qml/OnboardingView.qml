@@ -630,7 +630,8 @@ ScrollView {
           spacing: 10
 
           ColumnLayout {
-            Layout.preferredWidth: 220
+            Layout.preferredWidth: 205
+            Layout.alignment: Qt.AlignTop
             spacing: 4
             RowLayout {
               Layout.fillWidth: true
@@ -671,6 +672,7 @@ ScrollView {
 
           ColumnLayout {
             Layout.fillWidth: true
+            Layout.alignment: Qt.AlignTop
             spacing: 4
             RowLayout {
               Layout.fillWidth: true
@@ -690,7 +692,8 @@ ScrollView {
 
               Rectangle {
                 Layout.fillWidth: true
-                height: accNameField.implicitHeight
+                Layout.preferredHeight: Math.max(32, accNameField.implicitHeight)
+                implicitHeight: Math.max(32, accNameField.implicitHeight)
                 radius: 6
                 color: Theme.surfaceDeep
                 border.width: 1
@@ -710,6 +713,7 @@ ScrollView {
               }
 
               Button {
+                Layout.preferredHeight: Math.max(32, accNameField.implicitHeight)
                 text: "Cambiar ubicación…"
                 font.family: Theme.fontFamily
                 font.pixelSize: 11
