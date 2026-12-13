@@ -54,6 +54,17 @@ Dialog {
     }
   }
 
+  function remoteDisplayLabel(rem) {
+    var list = Drive.accounts
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].remote === rem) {
+        if (list[i].email && list[i].email !== "") return list[i].email
+        if (list[i].name && list[i].name !== "") return list[i].name
+      }
+    }
+    return rem
+  }
+
   function openFresh() {
     accName = ""
     detectedEmail = ""
@@ -199,38 +210,51 @@ Dialog {
       elide: Text.ElideRight
     }
 
-    // Existing remote chips if any
-    Flow {
+    // Reuse already-connected Google account (or existing rclone remote)
+    ColumnLayout {
       Layout.fillWidth: true
       visible: Drive.existingRemotes.length > 0
       spacing: 6
 
-      Repeater {
-        model: Drive.existingRemotes
+      Text {
+        text: "O reutilizar una cuenta ya conectada:"
+        color: Theme.muted
+        font.family: Theme.fontFamily
+        font.pixelSize: 11
+      }
 
-        Rectangle {
-          required property string modelData
-          readonly property bool chosen: dlg.selectedRemote === modelData
-          height: 26
-          width: rChipTxt.implicitWidth + 16
-          radius: 6
-          color: chosen ? Theme.surfaceHover : Theme.surfaceDeep
-          border.width: 1
-          border.color: chosen ? Theme.accent : Theme.border
+      Flow {
+        Layout.fillWidth: true
+        spacing: 6
 
-          Text {
-            id: rChipTxt
-            anchors.centerIn: parent
-            text: modelData
-            color: chosen ? Theme.accent : Theme.foreground
-            font.family: Theme.monoFamily
-            font.pixelSize: 11
-          }
+        Repeater {
+          model: Drive.existingRemotes
 
-          MouseArea {
-            anchors.fill: parent
-            cursorShape: Qt.PointingHandCursor
-            onClicked: dlg.selectedRemote = modelData
+          Rectangle {
+            required property string modelData
+            readonly property bool chosen: dlg.selectedRemote === modelData
+            height: 26
+            width: rChipTxt.implicitWidth + 16
+            radius: 6
+            color: chosen ? Theme.surfaceHover : Theme.surfaceDeep
+            border.width: 1
+            border.color: chosen ? Theme.accent : Theme.border
+
+            Text {
+              id: rChipTxt
+              anchors.centerIn: parent
+              text: dlg.remoteDisplayLabel(modelData)
+              color: chosen ? Theme.accent : Theme.foreground
+              font.family: Theme.fontFamily
+              font.pixelSize: 11
+              font.bold: chosen
+            }
+
+            MouseArea {
+              anchors.fill: parent
+              cursorShape: Qt.PointingHandCursor
+              onClicked: dlg.selectedRemote = modelData
+            }
           }
         }
       }
