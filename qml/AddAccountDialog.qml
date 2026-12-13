@@ -6,7 +6,7 @@ Dialog {
   id: dlg
   modal: true
   anchors.centerIn: parent
-  width: 500
+  width: 530
   padding: 18
 
   property string accName: ""
@@ -16,6 +16,12 @@ Dialog {
   property string mode: "bisync"
   property int intervalMinutes: 15
   property bool autoEnabled: true
+  property bool showCustomApi: false
+  property string customClientId: ""
+  property string customClientSecret: ""
+  property bool showClientSecret: false
+  readonly property bool apiPairIncomplete: (customClientId.trim() === "") !== (customClientSecret.trim() === "")
+  readonly property bool usingCustomApi: customClientId.trim() !== "" && customClientSecret.trim() !== ""
   property string errorText: ""
 
   function openFresh() {
@@ -26,6 +32,10 @@ Dialog {
     mode = "bisync"
     intervalMinutes = 15
     autoEnabled = true
+    showCustomApi = false
+    customClientId = ""
+    customClientSecret = ""
+    showClientSecret = false
     errorText = ""
     Drive.refreshEnvironment()
     open()
@@ -170,16 +180,19 @@ Dialog {
 
       Button {
         Layout.fillWidth: true
-        text: Drive.oauthRunning ? "Esperando navegador…" : "Conectar nueva cuenta (OAuth)"
-        enabled: !Drive.oauthRunning
+        text: Drive.oauthRunning
+          ? "Esperando navegador…"
+          : (dlg.usingCustomApi ? "Conectar con API propia (OAuth)" : "Conectar nueva cuenta (OAuth)")
+        enabled: !Drive.oauthRunning && !dlg.apiPairIncomplete
         font.family: Theme.fontFamily
         font.pixelSize: 12
-        onClicked: Drive.startOAuthConnect(dlg.remoteName)
+        onClicked: Drive.startOAuthConnect(dlg.remoteName, dlg.customClientId, dlg.customClientSecret)
         background: Rectangle {
           radius: 6
           color: parent.hovered ? Theme.surfaceHover : Theme.surface
           border.width: 1
           border.color: Theme.accent
+          opacity: parent.enabled ? 1.0 : 0.45
         }
         contentItem: Text {
           text: parent.text
@@ -189,6 +202,188 @@ Dialog {
           verticalAlignment: Text.AlignVCenter
         }
       }
+    }
+
+    // Optional custom Google Drive API card
+    Rectangle {
+      Layout.fillWidth: true
+      implicitHeight: dlgApiCol.implicitHeight + 14
+      radius: 8
+      color: Theme.surfaceDeep
+      border.width: 1
+      border.color: dlg.usingCustomApi ? Theme.green : Theme.border
+
+      ColumnLayout {
+        id: dlgApiCol
+        anchors.fill: parent
+        anchors.margins: 7
+        spacing: 6
+
+        RowLayout {
+          Layout.fillWidth: true
+          spacing: 6
+
+          Text {
+            Layout.fillWidth: true
+            text: (dlg.showCustomApi ? "▾ " : "▸ ")
+              + (dlg.usingCustomApi
+                ? "API propia de Google lista"
+                : "API propia de Google Drive (opcional · recomendado)")
+            color: dlg.usingCustomApi ? Theme.green : Theme.foreground
+            font.family: Theme.fontFamily
+            font.pixelSize: 11
+            font.bold: dlg.showCustomApi || dlg.usingCustomApi
+
+            MouseArea {
+              anchors.fill: parent
+              cursorShape: Qt.PointingHandCursor
+              onClicked: dlg.showCustomApi = !dlg.showCustomApi
+            }
+          }
+
+          Button {
+            visible: Drive.hasSavedCustomApi && !dlg.usingCustomApi
+            text: "Reutilizar API"
+            font.family: Theme.fontFamily
+            font.pixelSize: 10
+            leftPadding: 7
+            rightPadding: 7
+            topPadding: 2
+            bottomPadding: 2
+            onClicked: {
+              var saved = Drive.firstSavedCustomApi()
+              if (saved.clientId) {
+                dlg.customClientId = saved.clientId
+                dlg.customClientSecret = saved.clientSecret
+                dlg.showCustomApi = true
+              }
+            }
+            background: Rectangle {
+              radius: 5
+              color: parent.hovered ? Theme.surfaceHover : Theme.surface
+              border.width: 1
+              border.color: Theme.green
+            }
+            contentItem: Text {
+              text: parent.text
+              color: Theme.green
+              font: parent.font
+              horizontalAlignment: Text.AlignHCenter
+              verticalAlignment: Text.AlignVCenter
+            }
+          }
+
+          Button {
+            text: "Guía"
+            font.family: Theme.fontFamily
+            font.pixelSize: 10
+            leftPadding: 7
+            rightPadding: 7
+            topPadding: 2
+            bottomPadding: 2
+            onClicked: addApiGuide.open()
+            background: Rectangle {
+              radius: 5
+              color: parent.hovered ? Theme.surfaceHover : Theme.surface
+              border.width: 1
+              border.color: Theme.accent
+            }
+            contentItem: Text {
+              text: parent.text
+              color: Theme.accent
+              font: parent.font
+              horizontalAlignment: Text.AlignHCenter
+              verticalAlignment: Text.AlignVCenter
+            }
+          }
+        }
+
+        ColumnLayout {
+          visible: dlg.showCustomApi
+          Layout.fillWidth: true
+          spacing: 5
+
+          TextField {
+            id: dlgCidField
+            Layout.fillWidth: true
+            text: dlg.customClientId
+            placeholderText: "Client ID (.apps.googleusercontent.com)"
+            onTextChanged: dlg.customClientId = text
+            color: Theme.foreground
+            font.family: Theme.monoFamily
+            font.pixelSize: 11
+            background: Rectangle {
+              radius: 6
+              color: Theme.surface
+              border.width: 1
+              border.color: dlgCidField.activeFocus ? Theme.accent : Theme.border
+            }
+          }
+
+          RowLayout {
+            Layout.fillWidth: true
+            spacing: 6
+
+            TextField {
+              id: dlgSecField
+              Layout.fillWidth: true
+              text: dlg.customClientSecret
+              placeholderText: "Client Secret (GOCSPX-...)"
+              echoMode: dlg.showClientSecret ? TextInput.Normal : TextInput.Password
+              onTextChanged: dlg.customClientSecret = text
+              color: Theme.foreground
+              font.family: Theme.monoFamily
+              font.pixelSize: 11
+              background: Rectangle {
+                radius: 6
+                color: Theme.surface
+                border.width: 1
+                border.color: dlgSecField.activeFocus ? Theme.accent : Theme.border
+              }
+            }
+
+            Button {
+              text: dlg.showClientSecret ? "Ocultar" : "Ver"
+              font.family: Theme.fontFamily
+              font.pixelSize: 10
+              onClicked: dlg.showClientSecret = !dlg.showClientSecret
+              background: Rectangle {
+                radius: 6
+                color: parent.hovered ? Theme.surfaceHover : Theme.surface
+                border.width: 1
+                border.color: Theme.border
+              }
+              contentItem: Text {
+                text: parent.text
+                color: Theme.muted
+                font: parent.font
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+              }
+            }
+          }
+
+          Text {
+            visible: dlg.apiPairIncomplete
+            Layout.fillWidth: true
+            text: "Completa ambos campos o déjalos vacíos para usar el inicio rápido."
+            color: Theme.yellow
+            font.family: Theme.fontFamily
+            font.pixelSize: 10
+            wrapMode: Text.WordWrap
+          }
+        }
+      }
+    }
+
+    Text {
+      visible: Drive.oauthStatus !== ""
+      Layout.fillWidth: true
+      text: Drive.oauthStatus
+      color: Theme.accent
+      font.family: Theme.fontFamily
+      font.pixelSize: 11
+      wrapMode: Text.WordWrap
     }
 
     // Mode choice
@@ -324,5 +519,9 @@ Dialog {
         }
       }
     }
+  }
+
+  ApiGuideDialog {
+    id: addApiGuide
   }
 }

@@ -15,6 +15,34 @@ ScrollView {
   property var detectedOpenApps: []
   property string renameInput: ""
   property string renameError: ""
+  property string apiClientIdInput: ""
+  property string apiClientSecretInput: ""
+  property bool apiShowSecret: false
+  property string apiDialogError: ""
+  readonly property bool apiDialogPairIncomplete: (apiClientIdInput.trim() === "") !== (apiClientSecretInput.trim() === "")
+
+  function openApiDialog() {
+    if (!root.account || root.account.busy) return
+    var creds = Drive.getRemoteApiCredentials(root.account.remote)
+    root.apiClientIdInput = creds.clientId ? creds.clientId : ""
+    root.apiClientSecretInput = creds.clientSecret ? creds.clientSecret : ""
+    root.apiShowSecret = false
+    root.apiDialogError = ""
+    apiCredsDialog.open()
+  }
+
+  Connections {
+    target: Drive
+    function onOauthFinished(ok, rem, msg) {
+      if (!apiCredsDialog.visible) return
+      if (ok) {
+        root.apiDialogError = ""
+        apiCredsDialog.close()
+      } else {
+        root.apiDialogError = msg
+      }
+    }
+  }
 
   function openRenameDialog() {
     if (!root.account || root.account.busy) return
@@ -92,6 +120,34 @@ ScrollView {
               font.family: Theme.fontFamily
               font.pixelSize: 10
               font.bold: true
+            }
+          }
+
+          Rectangle {
+            height: 20
+            width: apiBadgeTxt.implicitWidth + 14
+            radius: 10
+            visible: root.account !== null
+            color: apiBadgeMouse.containsMouse ? Theme.surfaceHover : Theme.surface
+            border.width: 1
+            border.color: root.account && root.account.hasCustomApi ? Theme.green : Theme.yellow
+
+            Text {
+              id: apiBadgeTxt
+              anchors.centerIn: parent
+              text: root.account && root.account.hasCustomApi ? "API propia" : "API global"
+              color: root.account && root.account.hasCustomApi ? Theme.green : Theme.yellow
+              font.family: Theme.fontFamily
+              font.pixelSize: 10
+              font.bold: true
+            }
+
+            MouseArea {
+              id: apiBadgeMouse
+              anchors.fill: parent
+              hoverEnabled: true
+              cursorShape: Qt.PointingHandCursor
+              onClicked: root.openApiDialog()
             }
           }
 
@@ -817,6 +873,56 @@ ScrollView {
           }
         }
 
+        // Google Drive API credentials row
+        RowLayout {
+          Layout.fillWidth: true
+          spacing: 8
+
+          ColumnLayout {
+            Layout.fillWidth: true
+            spacing: 2
+
+            Text {
+              text: "API de Google Drive"
+              color: Theme.foreground
+              font.family: Theme.fontFamily
+              font.pixelSize: 12
+            }
+
+            Text {
+              Layout.fillWidth: true
+              text: root.account && root.account.hasCustomApi
+                ? "Usando tu API propia de Google Cloud (cuota dedicada y mejor velocidad)"
+                : "Usando la API global de rclone (cuota compartida; se recomienda crear tu propia API)"
+              color: Theme.muted
+              font.family: Theme.fontFamily
+              font.pixelSize: 10
+              wrapMode: Text.WordWrap
+            }
+          }
+
+          Button {
+            text: root.account && root.account.hasCustomApi ? "Cambiar API" : "Configurar API propia"
+            enabled: root.account && !root.account.busy
+            font.family: Theme.fontFamily
+            font.pixelSize: 11
+            onClicked: root.openApiDialog()
+            background: Rectangle {
+              radius: 6
+              color: parent.hovered ? Theme.surfaceHover : Theme.surfaceDeep
+              border.width: 1
+              border.color: root.account && root.account.hasCustomApi ? Theme.border : Theme.accent
+            }
+            contentItem: Text {
+              text: parent.text
+              color: root.account && root.account.hasCustomApi ? Theme.foreground : Theme.accent
+              font: parent.font
+              horizontalAlignment: Text.AlignHCenter
+              verticalAlignment: Text.AlignVCenter
+            }
+          }
+        }
+
         // Optional excludes toggle (bisync)
         ColumnLayout {
           visible: root.account && root.account.mode === "bisync"
@@ -1287,5 +1393,270 @@ ScrollView {
         }
       }
     }
+  }
+
+  // Custom Google Drive API credentials dialog for existing accounts
+  Dialog {
+    id: apiCredsDialog
+    modal: true
+    anchors.centerIn: Overlay.overlay
+    width: 490
+    padding: 18
+
+    background: Rectangle {
+      radius: 12
+      color: Theme.background
+      border.width: 1
+      border.color: Theme.border
+    }
+
+    contentItem: ColumnLayout {
+      spacing: 12
+
+      RowLayout {
+        Layout.fillWidth: true
+        spacing: 8
+
+        Text {
+          Layout.fillWidth: true
+          text: "API propia de Google Drive"
+          color: Theme.foreground
+          font.family: Theme.fontFamily
+          font.pixelSize: 15
+          font.bold: true
+        }
+
+        Button {
+          text: "¿Cómo crearla? (Guía)"
+          font.family: Theme.fontFamily
+          font.pixelSize: 11
+          onClicked: detailApiGuide.open()
+          background: Rectangle {
+            radius: 6
+            color: parent.hovered ? Theme.surfaceHover : Theme.surface
+            border.width: 1
+            border.color: Theme.accent
+          }
+          contentItem: Text {
+            text: parent.text
+            color: Theme.accent
+            font: parent.font
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+          }
+        }
+      }
+
+      Text {
+        Layout.fillWidth: true
+        text: "Al guardar, se abrirá tu navegador solo para renovar el permiso de Google Drive con tu credencial. Tus archivos locales y tu historial de sincronización se conservan intactos."
+        color: Theme.muted
+        font.family: Theme.fontFamily
+        font.pixelSize: 11
+        wrapMode: Text.WordWrap
+      }
+
+      Button {
+        visible: Drive.hasSavedCustomApi && root.apiClientIdInput.trim() === ""
+        text: "Reutilizar API propia ya guardada en otra cuenta"
+        font.family: Theme.fontFamily
+        font.pixelSize: 11
+        onClicked: {
+          var saved = Drive.firstSavedCustomApi()
+          if (saved.clientId) {
+            root.apiClientIdInput = saved.clientId
+            root.apiClientSecretInput = saved.clientSecret
+          }
+        }
+        background: Rectangle {
+          radius: 6
+          color: parent.hovered ? Theme.surfaceHover : Theme.surface
+          border.width: 1
+          border.color: Theme.green
+        }
+        contentItem: Text {
+          text: parent.text
+          color: Theme.green
+          font: parent.font
+          horizontalAlignment: Text.AlignHCenter
+          verticalAlignment: Text.AlignVCenter
+        }
+      }
+
+      TextField {
+        id: detCidField
+        Layout.fillWidth: true
+        text: root.apiClientIdInput
+        placeholderText: "Client ID (ej. 123456789-xxxx.apps.googleusercontent.com)"
+        onTextChanged: root.apiClientIdInput = text
+        color: Theme.foreground
+        font.family: Theme.monoFamily
+        font.pixelSize: 11
+        background: Rectangle {
+          radius: 6
+          color: Theme.surfaceDeep
+          border.width: 1
+          border.color: detCidField.activeFocus ? Theme.accent : Theme.border
+        }
+      }
+
+      RowLayout {
+        Layout.fillWidth: true
+        spacing: 6
+
+        TextField {
+          id: detSecField
+          Layout.fillWidth: true
+          text: root.apiClientSecretInput
+          placeholderText: "Client Secret (ej. GOCSPX-...)"
+          echoMode: root.apiShowSecret ? TextInput.Normal : TextInput.Password
+          onTextChanged: root.apiClientSecretInput = text
+          color: Theme.foreground
+          font.family: Theme.monoFamily
+          font.pixelSize: 11
+          background: Rectangle {
+            radius: 6
+            color: Theme.surfaceDeep
+            border.width: 1
+            border.color: detSecField.activeFocus ? Theme.accent : Theme.border
+          }
+        }
+
+        Button {
+          text: root.apiShowSecret ? "Ocultar" : "Ver"
+          font.family: Theme.fontFamily
+          font.pixelSize: 11
+          onClicked: root.apiShowSecret = !root.apiShowSecret
+          background: Rectangle {
+            radius: 6
+            color: parent.hovered ? Theme.surfaceHover : Theme.surface
+            border.width: 1
+            border.color: Theme.border
+          }
+          contentItem: Text {
+            text: parent.text
+            color: Theme.muted
+            font: parent.font
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+          }
+        }
+      }
+
+      Text {
+        visible: root.apiDialogPairIncomplete
+        Layout.fillWidth: true
+        text: "Completa tanto el Client ID como el Client Secret, o deja ambos vacíos para volver a la API global de rclone."
+        color: Theme.yellow
+        font.family: Theme.fontFamily
+        font.pixelSize: 10
+        wrapMode: Text.WordWrap
+      }
+
+      Text {
+        visible: Drive.oauthRunning && Drive.oauthStatus !== ""
+        Layout.fillWidth: true
+        text: Drive.oauthStatus
+        color: Theme.accent
+        font.family: Theme.fontFamily
+        font.pixelSize: 11
+        wrapMode: Text.WordWrap
+      }
+
+      Text {
+        visible: root.apiDialogError !== ""
+        Layout.fillWidth: true
+        text: root.apiDialogError
+        color: Theme.red
+        font.family: Theme.fontFamily
+        font.pixelSize: 11
+        wrapMode: Text.WordWrap
+      }
+
+      RowLayout {
+        Layout.fillWidth: true
+        spacing: 8
+
+        Button {
+          visible: root.account && root.account.hasCustomApi && !Drive.oauthRunning
+          text: "Volver a API global"
+          font.family: Theme.fontFamily
+          font.pixelSize: 11
+          onClicked: {
+            root.apiClientIdInput = ""
+            root.apiClientSecretInput = ""
+            root.apiDialogError = ""
+            if (root.account) Drive.startUpdateRemoteApi(root.account.id, "", "")
+          }
+          background: Rectangle {
+            radius: 6
+            color: parent.hovered ? Theme.surface : "transparent"
+            border.width: 1
+            border.color: Theme.border
+          }
+          contentItem: Text {
+            text: parent.text
+            color: Theme.muted
+            font: parent.font
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+          }
+        }
+
+        Item { Layout.fillWidth: true }
+
+        Button {
+          text: "Cancelar"
+          font.family: Theme.fontFamily
+          font.pixelSize: 12
+          onClicked: {
+            Drive.cancelOAuth()
+            apiCredsDialog.close()
+          }
+          background: Rectangle {
+            radius: 6
+            color: Theme.surface
+            border.width: 1
+            border.color: Theme.border
+          }
+          contentItem: Text {
+            text: parent.text
+            color: Theme.foreground
+            font: parent.font
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+          }
+        }
+
+        Button {
+          text: Drive.oauthRunning ? "Esperando navegador…" : "Guardar y autorizar"
+          enabled: !Drive.oauthRunning && !root.apiDialogPairIncomplete && root.apiClientIdInput.trim() !== ""
+          font.family: Theme.fontFamily
+          font.pixelSize: 12
+          font.bold: true
+          onClicked: {
+            if (!root.account) return
+            root.apiDialogError = ""
+            Drive.startUpdateRemoteApi(root.account.id, root.apiClientIdInput, root.apiClientSecretInput)
+          }
+          background: Rectangle {
+            radius: 6
+            color: parent.enabled ? Theme.accent : Theme.surface
+            opacity: parent.enabled ? 1.0 : 0.45
+          }
+          contentItem: Text {
+            text: parent.text
+            color: Theme.darkMode ? Theme.surfaceDeep : "#ffffff"
+            font: parent.font
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+          }
+        }
+      }
+    }
+  }
+
+  ApiGuideDialog {
+    id: detailApiGuide
   }
 }

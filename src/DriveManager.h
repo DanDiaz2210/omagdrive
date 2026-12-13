@@ -19,6 +19,7 @@ class DriveManager : public QObject {
   Q_PROPERTY(bool hasFuse3 READ hasFuse3 NOTIFY environmentChanged)
   Q_PROPERTY(QString rcloneVersion READ rcloneVersion NOTIFY environmentChanged)
   Q_PROPERTY(QStringList existingRemotes READ existingRemotes NOTIFY environmentChanged)
+  Q_PROPERTY(bool hasSavedCustomApi READ hasSavedCustomApi NOTIFY environmentChanged)
   Q_PROPERTY(QVariantList accounts READ accounts NOTIFY accountsChanged)
   Q_PROPERTY(int accountCount READ accountCount NOTIFY accountsChanged)
   Q_PROPERTY(QString selectedAccountId READ selectedAccountId WRITE setSelectedAccountId NOTIFY selectedAccountIdChanged)
@@ -35,6 +36,7 @@ public:
   bool hasFuse3() const { return m_hasFuse3; }
   QString rcloneVersion() const { return m_rcloneVersion; }
   QStringList existingRemotes() const { return m_existingRemotes; }
+  bool hasSavedCustomApi() const;
   QVariantList accounts() const;
   int accountCount() const { return m_accounts.size(); }
   QString selectedAccountId() const { return m_selectedAccountId; }
@@ -46,7 +48,18 @@ public:
   Q_INVOKABLE void refreshEnvironment();
   Q_INVOKABLE void installDependencies();
 
-  Q_INVOKABLE void startOAuthConnect(const QString &remoteName);
+  Q_INVOKABLE void startOAuthConnect(
+    const QString &remoteName,
+    const QString &clientId = QString(),
+    const QString &clientSecret = QString()
+  );
+  Q_INVOKABLE void startUpdateRemoteApi(
+    const QString &accountId,
+    const QString &clientId,
+    const QString &clientSecret
+  );
+  Q_INVOKABLE QVariantMap getRemoteApiCredentials(const QString &remoteWithColon) const;
+  Q_INVOKABLE QVariantMap firstSavedCustomApi() const;
   Q_INVOKABLE void cancelOAuth();
   Q_INVOKABLE void lookupRemoteEmail(const QString &remoteName);
 
@@ -125,10 +138,17 @@ private:
     QString progressEta;
     QString progressFile;
     bool mounted = false;
+    bool hasCustomApi = false;
     bool folderMissing = false;
     QString detectedRenamedPath;
     QString detectedRenamedName;
     QStringList logLines;
+  };
+
+  struct RemoteApiInfo {
+    QString clientId;
+    QString clientSecret;
+    bool isCustom() const { return !clientId.trimmed().isEmpty(); }
   };
 
   struct OpenProcInfo {
@@ -159,6 +179,8 @@ private:
   bool verifyBisyncFolderPresent(Account &acc);
   QString findRenamedFolderForId(const QString &accountId, const QString &expectedPath) const;
   QString readRemoteAccessToken(const QString &remoteWithColon) const;
+  void refreshRemoteApiInfo();
+  void applyRemoteApiFlags();
   void fetchDriveUserEmail(const QString &remoteWithColon, const QString &accountId);
 
   QList<OpenProcInfo> findOpenProcesses(const QString &dirPath) const;
@@ -180,6 +202,7 @@ private:
   bool m_hasFuse3 = false;
   QString m_rcloneVersion;
   QStringList m_existingRemotes;
+  QHash<QString, RemoteApiInfo> m_remoteApiInfo;
   QList<Account> m_accounts;
   QString m_selectedAccountId;
   QString m_statusBanner;

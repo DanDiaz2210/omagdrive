@@ -83,6 +83,7 @@ DriveManager::DriveManager(QObject *parent)
         }
       }
       refreshMountStates();
+      applyRemoteApiFlags();
       emit accountsChanged();
     });
   };
@@ -181,6 +182,7 @@ QVariantList DriveManager::accounts() const {
     m.insert(QStringLiteral("progressEta"), acc.progressEta);
     m.insert(QStringLiteral("progressFile"), acc.progressFile);
     m.insert(QStringLiteral("mounted"), acc.mounted);
+    m.insert(QStringLiteral("hasCustomApi"), acc.hasCustomApi);
     m.insert(QStringLiteral("folderMissing"), acc.folderMissing);
     m.insert(QStringLiteral("detectedRenamedPath"), acc.detectedRenamedPath);
     m.insert(QStringLiteral("detectedRenamedName"), acc.detectedRenamedName);
@@ -312,6 +314,77 @@ QString DriveManager::readRemoteAccessToken(const QString &remoteWithColon) cons
   const QJsonDocument tokDoc = QJsonDocument::fromJson(tokenStr.toUtf8());
   if (!tokDoc.isObject()) return {};
   return tokDoc.object().value(QStringLiteral("access_token")).toString();
+}
+
+void DriveManager::refreshRemoteApiInfo() {
+  m_remoteApiInfo.clear();
+  if (!m_hasRclone) {
+    applyRemoteApiFlags();
+    return;
+  }
+
+  const QString rcloneBin = QStandardPaths::findExecutable(QStringLiteral("rclone"));
+  if (rcloneBin.isEmpty()) {
+    applyRemoteApiFlags();
+    return;
+  }
+
+  QProcess dumpProc;
+  dumpProc.start(rcloneBin, {QStringLiteral("config"), QStringLiteral("dump")});
+  if (dumpProc.waitForFinished(3000) && dumpProc.exitCode() == 0) {
+    const QJsonDocument doc = QJsonDocument::fromJson(dumpProc.readAllStandardOutput());
+    if (doc.isObject()) {
+      const QJsonObject rootObj = doc.object();
+      for (auto it = rootObj.constBegin(); it != rootObj.constEnd(); ++it) {
+        const QJsonObject remObj = it.value().toObject();
+        if (remObj.value(QStringLiteral("type")).toString().compare(QStringLiteral("drive"), Qt::CaseInsensitive) != 0) {
+          continue;
+        }
+        RemoteApiInfo info;
+        info.clientId = remObj.value(QStringLiteral("client_id")).toString().trimmed();
+        info.clientSecret = remObj.value(QStringLiteral("client_secret")).toString().trimmed();
+        m_remoteApiInfo.insert(it.key(), info);
+      }
+    }
+  }
+  applyRemoteApiFlags();
+}
+
+void DriveManager::applyRemoteApiFlags() {
+  for (auto &acc : m_accounts) {
+    const QString key = sanitizeRemote(acc.remote);
+    acc.hasCustomApi = m_remoteApiInfo.value(key).isCustom();
+  }
+}
+
+bool DriveManager::hasSavedCustomApi() const {
+  for (auto it = m_remoteApiInfo.constBegin(); it != m_remoteApiInfo.constEnd(); ++it) {
+    if (it.value().isCustom() && !it.value().clientSecret.isEmpty()) return true;
+  }
+  return false;
+}
+
+QVariantMap DriveManager::getRemoteApiCredentials(const QString &remoteWithColon) const {
+  const QString key = sanitizeRemote(remoteWithColon);
+  const RemoteApiInfo info = m_remoteApiInfo.value(key);
+  QVariantMap m;
+  m.insert(QStringLiteral("hasCustomApi"), info.isCustom());
+  m.insert(QStringLiteral("clientId"), info.clientId);
+  m.insert(QStringLiteral("clientSecret"), info.clientSecret);
+  return m;
+}
+
+QVariantMap DriveManager::firstSavedCustomApi() const {
+  for (auto it = m_remoteApiInfo.constBegin(); it != m_remoteApiInfo.constEnd(); ++it) {
+    if (it.value().isCustom() && !it.value().clientSecret.isEmpty()) {
+      QVariantMap m;
+      m.insert(QStringLiteral("remote"), it.key() + QStringLiteral(":"));
+      m.insert(QStringLiteral("clientId"), it.value().clientId);
+      m.insert(QStringLiteral("clientSecret"), it.value().clientSecret);
+      return m;
+    }
+  }
+  return {};
 }
 
 void DriveManager::fetchDriveUserEmail(const QString &remoteWithColon, const QString &accountId) {
@@ -552,7 +625,9 @@ void DriveManager::refreshEnvironment() {
     }
   }
 
+  refreshRemoteApiInfo();
   emit environmentChanged();
+  emit accountsChanged();
 }
 
 void DriveManager::installDependencies() {
@@ -582,16 +657,30 @@ void DriveManager::installDependencies() {
   setBanner(QStringLiteral("Instalando dependencias en terminal. Al terminar, pulsa 'Reverificar'."));
 }
 
-void DriveManager::startOAuthConnect(const QString &remoteName) {
+void DriveManager::startOAuthConnect(const QString &remoteName, const QString &clientId, const QString &clientSecret) {
   if (!m_hasRclone) {
     emit oauthFinished(false, QString(), QStringLiteral("Instala rclone primero."));
     return;
   }
+  const QString cid = clientId.trimmed();
+  const QString csec = clientSecret.trimmed();
+  if (cid.isEmpty() != csec.isEmpty()) {
+    emit oauthFinished(
+      false,
+      QString(),
+      QStringLiteral("Completa tanto el Client ID como el Client Secret, o deja ambos vacíos para usar el inicio rápido.")
+    );
+    return;
+  }
+
   cancelOAuth();
 
   const QString cleanName = sanitizeRemote(remoteName);
+  const bool usingCustomApi = !cid.isEmpty();
   m_oauthRemote = cleanName + QStringLiteral(":");
-  m_oauthStatus = QStringLiteral("Abriendo navegador para autorizar '%1'…").arg(cleanName);
+  m_oauthStatus = usingCustomApi
+                      ? QStringLiteral("Abriendo navegador con tu API propia para autorizar '%1'…").arg(cleanName)
+                      : QStringLiteral("Abriendo navegador para autorizar '%1'…").arg(cleanName);
 
   m_oauthProc = new QProcess(this);
   m_oauthProc->setProcessChannelMode(QProcess::MergedChannels);
@@ -606,7 +695,7 @@ void DriveManager::startOAuthConnect(const QString &remoteName) {
   });
 
   connect(m_oauthProc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
-          this, [this, cleanName](int exitCode, QProcess::ExitStatus exitStatus) {
+          this, [this, cleanName, usingCustomApi](int exitCode, QProcess::ExitStatus exitStatus) {
     QString output;
     if (m_oauthProc) {
       output = QString::fromUtf8(m_oauthProc->readAllStandardOutput()).trimmed();
@@ -616,7 +705,9 @@ void DriveManager::startOAuthConnect(const QString &remoteName) {
 
     const bool ok = (exitStatus == QProcess::NormalExit && exitCode == 0);
     if (ok) {
-      m_oauthStatus = QStringLiteral("Cuenta conectada como %1:").arg(cleanName);
+      m_oauthStatus = usingCustomApi
+                          ? QStringLiteral("Cuenta conectada con tu API propia como %1:").arg(cleanName)
+                          : QStringLiteral("Cuenta conectada como %1:").arg(cleanName);
       refreshEnvironment();
       lookupRemoteEmail(cleanName + QStringLiteral(":"));
     } else {
@@ -626,8 +717,102 @@ void DriveManager::startOAuthConnect(const QString &remoteName) {
     emit oauthFinished(ok, cleanName + QStringLiteral(":"), m_oauthStatus);
   });
 
-  m_oauthProc->start(QStringLiteral("rclone"), {
+  QStringList args = {
     QStringLiteral("config"), QStringLiteral("create"), cleanName, QStringLiteral("drive")
+  };
+  if (usingCustomApi) {
+    args << QStringLiteral("client_id") << cid
+         << QStringLiteral("client_secret") << csec;
+  }
+
+  m_oauthProc->start(QStringLiteral("rclone"), args);
+  emit oauthChanged();
+}
+
+void DriveManager::startUpdateRemoteApi(const QString &accountId, const QString &clientId, const QString &clientSecret) {
+  const int idx = findAccountIndex(accountId);
+  if (idx < 0) {
+    emit oauthFinished(false, QString(), QStringLiteral("Cuenta no encontrada."));
+    return;
+  }
+  if (!m_hasRclone) {
+    emit oauthFinished(false, QString(), QStringLiteral("Instala rclone primero."));
+    return;
+  }
+  if (m_accounts[idx].busy) {
+    emit oauthFinished(false, QString(), QStringLiteral("Espera a que termine la sincronización actual."));
+    return;
+  }
+
+  const QString cid = clientId.trimmed();
+  const QString csec = clientSecret.trimmed();
+  if (cid.isEmpty() != csec.isEmpty()) {
+    emit oauthFinished(
+      false,
+      m_accounts[idx].remote,
+      QStringLiteral("Completa tanto el Client ID como el Client Secret, o deja ambos vacíos para usar la API global de rclone.")
+    );
+    return;
+  }
+
+  cancelOAuth();
+
+  const QString remoteKey = sanitizeRemote(m_accounts[idx].remote);
+  const bool usingCustomApi = !cid.isEmpty();
+  m_oauthRemote = m_accounts[idx].remote;
+  m_oauthStatus = usingCustomApi
+                      ? QStringLiteral("Abriendo navegador para autorizar tu API propia en '%1'…").arg(remoteKey)
+                      : QStringLiteral("Abriendo navegador para cambiar '%1' a la API global de rclone…").arg(remoteKey);
+
+  m_oauthProc = new QProcess(this);
+  m_oauthProc->setProcessChannelMode(QProcess::MergedChannels);
+
+  connect(m_oauthProc, &QProcess::readyReadStandardOutput, this, [this]() {
+    if (!m_oauthProc) return;
+    const QString chunk = QString::fromUtf8(m_oauthProc->readAllStandardOutput()).trimmed();
+    if (chunk.contains(QStringLiteral("http://127.0.0.1"))) {
+      m_oauthStatus = QStringLiteral("Completa la autorización en tu navegador…");
+      emit oauthChanged();
+    }
+  });
+
+  connect(m_oauthProc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+          this, [this, accountId, remoteKey, usingCustomApi](int exitCode, QProcess::ExitStatus exitStatus) {
+    QString output;
+    if (m_oauthProc) {
+      output = QString::fromUtf8(m_oauthProc->readAllStandardOutput()).trimmed();
+      m_oauthProc->deleteLater();
+      m_oauthProc = nullptr;
+    }
+
+    const bool ok = (exitStatus == QProcess::NormalExit && exitCode == 0);
+    const int curIdx = findAccountIndex(accountId);
+    if (ok) {
+      m_oauthStatus = usingCustomApi
+                          ? QStringLiteral("API propia activada correctamente en %1:").arg(remoteKey)
+                          : QStringLiteral("Cambiado a API global de rclone en %1:").arg(remoteKey);
+      refreshEnvironment();
+      if (curIdx >= 0) {
+        appendAccountLog(m_accounts[curIdx], QStringLiteral("✓ ") + m_oauthStatus);
+        refreshQuota(accountId);
+        refreshAccountEmail(accountId);
+      }
+      setBanner(m_oauthStatus);
+    } else {
+      m_oauthStatus = QStringLiteral("No se pudo actualizar la API (%1).").arg(output.left(120));
+      if (curIdx >= 0) {
+        appendAccountLog(m_accounts[curIdx], QStringLiteral("✗ ") + m_oauthStatus);
+      }
+    }
+    emit oauthChanged();
+    emit oauthFinished(ok, remoteKey + QStringLiteral(":"), m_oauthStatus);
+  });
+
+  // Always pass both keys so clearing them reverts cleanly to rclone's default client_id
+  m_oauthProc->start(QStringLiteral("rclone"), {
+    QStringLiteral("config"), QStringLiteral("update"), remoteKey,
+    QStringLiteral("client_id"), cid,
+    QStringLiteral("client_secret"), csec
   });
   emit oauthChanged();
 }
@@ -689,6 +874,7 @@ QString DriveManager::addAccount(
   ensureFileManagerBookmark();
 
   m_accounts.append(acc);
+  applyRemoteApiFlags();
   m_selectedAccountId = acc.id;
   saveConfig();
   syncSystemdUnitsFor(acc);

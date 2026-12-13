@@ -6,6 +6,7 @@ Aplicación nativa de escritorio (**C++ + Qt Quick**) para gestionar **Google Dr
 
 - **Carpeta raíz unificada (`~/OmaGDrive/`):** cada cuenta tiene su propia subcarpeta (`~/OmaGDrive/Personal`, `~/OmaGDrive/Trabajo`, etc.).
 - **Instalación inicial simple:** asistente guiado para configurar tu primera cuenta (verifica `rclone`/`fuse3`, conecta vía navegador OAuth o importa un remoto existente) y botón **"+ Agregar cuenta"** para añadir más después.
+- **API propia de Google Drive opcional + guía integrada:** permite iniciar sesión en 1 clic con la cuota global de `rclone` o configurar tu propio `Client ID` y `Client Secret` de Google Cloud (al conectar o más tarde sin perder archivos) siguiendo la guía paso a paso integrada en la app para obtener mejor velocidad y evitar el límite global.
 - **Dos modos independientes por cuenta (con cambio seguro entre modos):**
   - **Copia local (`rclone bisync`):** archivos reales en disco con frecuencia configurable (`Manual`, `5`, `15`, `30`, `60 min`) gestionada con `systemd --user`, simulación `--dry-run`, exclusiones y recuperación segura `--resync` con doble confirmación.
   - **Disco en la nube (`rclone mount --vfs-cache-mode full`):** descarga archivos bajo demanda con aviso claro sobre rendimiento en bóvedas de Obsidian o carpetas con muchos archivos pequeños.

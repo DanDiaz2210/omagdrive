@@ -29,6 +29,7 @@ qt_add_qml_module(omagdrive
     qml/OnboardingView.qml
     qml/AccountDetailView.qml
     qml/AddAccountDialog.qml
+    qml/ApiGuideDialog.qml
 )
 
 target_link_libraries(omagdrive PRIVATE

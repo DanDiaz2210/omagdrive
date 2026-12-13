@@ -16,6 +16,12 @@ ScrollView {
   property bool autoSyncEnabled: true
   property bool useCustomPath: false
   property string customPath: ""
+  property bool showCustomApi: false
+  property string customClientId: ""
+  property string customClientSecret: ""
+  property bool showClientSecret: false
+  readonly property bool apiPairIncomplete: (customClientId.trim() === "") !== (customClientSecret.trim() === "")
+  readonly property bool usingCustomApi: customClientId.trim() !== "" && customClientSecret.trim() !== ""
   property string errorMessage: ""
 
   Component.onCompleted: {
@@ -272,16 +278,19 @@ ScrollView {
           }
 
           Button {
-            text: Drive.oauthRunning ? "Esperando navegador…" : "Conectar cuenta en el navegador"
-            enabled: Drive.hasRclone && !Drive.oauthRunning
+            text: Drive.oauthRunning
+              ? "Esperando navegador…"
+              : (root.usingCustomApi ? "Conectar con API propia" : "Conectar cuenta en el navegador")
+            enabled: Drive.hasRclone && !Drive.oauthRunning && !root.apiPairIncomplete
             font.family: Theme.fontFamily
             font.pixelSize: 12
-            onClicked: Drive.startOAuthConnect(root.newRemoteName)
+            onClicked: Drive.startOAuthConnect(root.newRemoteName, root.customClientId, root.customClientSecret)
             background: Rectangle {
               radius: 6
               color: parent.hovered ? Theme.surfaceHover : Theme.surfaceDeep
               border.width: 1
               border.color: Theme.accent
+              opacity: parent.enabled ? 1.0 : 0.45
             }
             contentItem: Text {
               text: parent.text
@@ -310,6 +319,192 @@ ScrollView {
               font: parent.font
               horizontalAlignment: Text.AlignHCenter
               verticalAlignment: Text.AlignVCenter
+            }
+          }
+        }
+
+        // Optional custom Google Drive API card (avoids shared global rclone quota)
+        Rectangle {
+          Layout.fillWidth: true
+          implicitHeight: apiCardCol.implicitHeight + 16
+          radius: 8
+          color: Theme.surfaceDeep
+          border.width: 1
+          border.color: root.usingCustomApi ? Theme.green : Theme.border
+
+          ColumnLayout {
+            id: apiCardCol
+            anchors.fill: parent
+            anchors.margins: 8
+            spacing: 8
+
+            RowLayout {
+              Layout.fillWidth: true
+              spacing: 8
+
+              Text {
+                Layout.fillWidth: true
+                text: (root.showCustomApi ? "▾ " : "▸ ")
+                  + (root.usingCustomApi
+                    ? "API propia de Google Drive lista (cuota dedicada)"
+                    : "Usar API propia de Google Drive (opcional · recomendado)")
+                color: root.usingCustomApi ? Theme.green : Theme.foreground
+                font.family: Theme.fontFamily
+                font.pixelSize: 11
+                font.bold: root.showCustomApi || root.usingCustomApi
+
+                MouseArea {
+                  anchors.fill: parent
+                  cursorShape: Qt.PointingHandCursor
+                  onClicked: root.showCustomApi = !root.showCustomApi
+                }
+              }
+
+              Button {
+                text: "¿Cómo crearla?"
+                font.family: Theme.fontFamily
+                font.pixelSize: 10
+                leftPadding: 8
+                rightPadding: 8
+                topPadding: 3
+                bottomPadding: 3
+                onClicked: onboardingApiGuide.open()
+                background: Rectangle {
+                  radius: 5
+                  color: parent.hovered ? Theme.surfaceHover : Theme.surface
+                  border.width: 1
+                  border.color: Theme.accent
+                }
+                contentItem: Text {
+                  text: parent.text
+                  color: Theme.accent
+                  font: parent.font
+                  horizontalAlignment: Text.AlignHCenter
+                  verticalAlignment: Text.AlignVCenter
+                }
+              }
+            }
+
+            Text {
+              visible: !root.showCustomApi && !root.usingCustomApi
+              Layout.fillWidth: true
+              text: "Si lo dejas vacío, el inicio de sesión funciona en 1 clic pero comparte el límite global de rclone."
+              color: Theme.muted
+              font.family: Theme.fontFamily
+              font.pixelSize: 10
+              wrapMode: Text.WordWrap
+            }
+
+            ColumnLayout {
+              visible: root.showCustomApi
+              Layout.fillWidth: true
+              spacing: 6
+
+              Text {
+                Layout.fillWidth: true
+                text: "Pega tu Client ID y Client Secret de Google Cloud antes de pulsar \"Conectar\" para tener velocidad y cuota dedicadas (gratis)."
+                color: Theme.muted
+                font.family: Theme.fontFamily
+                font.pixelSize: 11
+                wrapMode: Text.WordWrap
+              }
+
+              Button {
+                visible: Drive.hasSavedCustomApi && !root.usingCustomApi
+                text: "Reutilizar API propia ya guardada"
+                font.family: Theme.fontFamily
+                font.pixelSize: 11
+                onClicked: {
+                  var saved = Drive.firstSavedCustomApi()
+                  if (saved.clientId) {
+                    root.customClientId = saved.clientId
+                    root.customClientSecret = saved.clientSecret
+                  }
+                }
+                background: Rectangle {
+                  radius: 6
+                  color: parent.hovered ? Theme.surfaceHover : Theme.surface
+                  border.width: 1
+                  border.color: Theme.accent
+                }
+                contentItem: Text {
+                  text: parent.text
+                  color: Theme.accent
+                  font: parent.font
+                  horizontalAlignment: Text.AlignHCenter
+                  verticalAlignment: Text.AlignVCenter
+                }
+              }
+
+              TextField {
+                id: onbCidField
+                Layout.fillWidth: true
+                text: root.customClientId
+                placeholderText: "Client ID (ej. 123456789-xxxx.apps.googleusercontent.com)"
+                onTextChanged: root.customClientId = text
+                color: Theme.foreground
+                font.family: Theme.monoFamily
+                font.pixelSize: 11
+                background: Rectangle {
+                  radius: 6
+                  color: Theme.surface
+                  border.width: 1
+                  border.color: onbCidField.activeFocus ? Theme.accent : Theme.border
+                }
+              }
+
+              RowLayout {
+                Layout.fillWidth: true
+                spacing: 6
+
+                TextField {
+                  id: onbSecField
+                  Layout.fillWidth: true
+                  text: root.customClientSecret
+                  placeholderText: "Client Secret (ej. GOCSPX-...)"
+                  echoMode: root.showClientSecret ? TextInput.Normal : TextInput.Password
+                  onTextChanged: root.customClientSecret = text
+                  color: Theme.foreground
+                  font.family: Theme.monoFamily
+                  font.pixelSize: 11
+                  background: Rectangle {
+                    radius: 6
+                    color: Theme.surface
+                    border.width: 1
+                    border.color: onbSecField.activeFocus ? Theme.accent : Theme.border
+                  }
+                }
+
+                Button {
+                  text: root.showClientSecret ? "Ocultar" : "Ver"
+                  font.family: Theme.fontFamily
+                  font.pixelSize: 10
+                  onClicked: root.showClientSecret = !root.showClientSecret
+                  background: Rectangle {
+                    radius: 6
+                    color: parent.hovered ? Theme.surfaceHover : Theme.surface
+                    border.width: 1
+                    border.color: Theme.border
+                  }
+                  contentItem: Text {
+                    text: parent.text
+                    color: Theme.muted
+                    font: parent.font
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                  }
+                }
+              }
+
+              Text {
+                visible: root.apiPairIncomplete
+                Layout.fillWidth: true
+                text: "Completa tanto el Client ID como el Client Secret, o deja ambos vacíos para usar el inicio rápido."
+                color: Theme.yellow
+                font.family: Theme.fontFamily
+                font.pixelSize: 10
+                wrapMode: Text.WordWrap
+              }
             }
           }
         }
@@ -660,5 +855,9 @@ ScrollView {
         }
       }
     }
+  }
+
+  ApiGuideDialog {
+    id: onboardingApiGuide
   }
 }
