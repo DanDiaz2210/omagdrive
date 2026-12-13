@@ -526,19 +526,57 @@ Item {
       font.pixelSize: 14
     }
 
-    Text {
+    // Mathematically centered dual-arc sync spinner (zero wobble when rotating)
+    Canvas {
       id: spinGlyph
       anchors.centerIn: parent
+      width: 15
+      height: 15
       visible: root.syncing
-      text: "󰑓"
-      color: Commons.Color.accent
-      font.family: root.fontName
-      font.pixelSize: 14
+      transformOrigin: Item.Center
+
+      property color strokeColor: Commons.Color.accent
+      onStrokeColorChanged: requestPaint()
+      onVisibleChanged: if (visible) requestPaint()
+
+      onPaint: {
+        var ctx = getContext("2d")
+        ctx.reset()
+        var s = Math.min(width, height) / 64.0
+        ctx.scale(s, s)
+        ctx.translate(32, 32)
+
+        ctx.strokeStyle = strokeColor
+        ctx.fillStyle = strokeColor
+        ctx.lineWidth = 6.5
+        ctx.lineCap = "round"
+        ctx.lineJoin = "round"
+
+        // Draw two 180-degree symmetric arcs + arrowheads around exact (0, 0)
+        for (var i = 0; i < 2; i++) {
+          ctx.beginPath()
+          ctx.arc(0, 0, 20, -2.55, -0.45, false)
+          ctx.stroke()
+
+          // Arrowhead at end of arc (-0.45 rad) pointing clockwise
+          ctx.save()
+          ctx.rotate(-0.45)
+          ctx.beginPath()
+          ctx.moveTo(20, 4)
+          ctx.lineTo(12, -8)
+          ctx.lineTo(28, -8)
+          ctx.closePath()
+          ctx.fill()
+          ctx.restore()
+
+          ctx.rotate(Math.PI)
+        }
+      }
 
       RotationAnimation on rotation {
         from: 0
         to: 360
-        duration: 1200
+        duration: 1100
         loops: Animation.Infinite
         running: root.syncing
         onRunningChanged: if (!running) spinGlyph.rotation = 0
