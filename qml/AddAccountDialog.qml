@@ -15,12 +15,11 @@ Dialog {
   property string mode: "bisync"
   property int intervalMinutes: 15
   property bool autoEnabled: true
-  property bool showCustomApi: false
+  property string authMethod: "quick" // "quick" | "custom_api"
   property string customClientId: ""
   property string customClientSecret: ""
   property bool showClientSecret: false
-  readonly property bool apiPairIncomplete: (customClientId.trim() === "") !== (customClientSecret.trim() === "")
-  readonly property bool usingCustomApi: customClientId.trim() !== "" && customClientSecret.trim() !== ""
+  readonly property bool customApiReady: customClientId.trim() !== "" && customClientSecret.trim() !== ""
   property string errorText: ""
 
   function openFresh() {
@@ -30,12 +29,19 @@ Dialog {
     mode = "bisync"
     intervalMinutes = 15
     autoEnabled = true
-    showCustomApi = false
-    customClientId = ""
-    customClientSecret = ""
     showClientSecret = false
     errorText = ""
     Drive.refreshEnvironment()
+    if (Drive.hasSavedCustomApi) {
+      var saved = Drive.firstSavedCustomApi()
+      authMethod = "custom_api"
+      customClientId = saved.clientId ? saved.clientId : ""
+      customClientSecret = saved.clientSecret ? saved.clientSecret : ""
+    } else {
+      authMethod = "quick"
+      customClientId = ""
+      customClientSecret = ""
+    }
     open()
   }
 
@@ -155,7 +161,291 @@ Dialog {
       }
     }
 
-    // Connect new account OAuth
+    // Choose login method: Quick vs Custom Google Drive API
+    Text {
+      text: "Elige cómo quieres iniciar sesión:"
+      color: Theme.muted
+      font.family: Theme.fontFamily
+      font.pixelSize: 11
+    }
+
+    RowLayout {
+      Layout.fillWidth: true
+      spacing: 8
+
+      Rectangle {
+        Layout.fillWidth: true
+        implicitHeight: Math.max(dlgQuickCol.implicitHeight, dlgApiOptCol.implicitHeight) + 16
+        radius: 8
+        color: dlg.authMethod === "quick" ? Theme.surfaceHover : Theme.surfaceDeep
+        border.width: dlg.authMethod === "quick" ? 1.5 : 1
+        border.color: dlg.authMethod === "quick" ? Theme.accent : Theme.border
+
+        ColumnLayout {
+          id: dlgQuickCol
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.top: parent.top
+          anchors.margins: 8
+          spacing: 3
+
+          RowLayout {
+            Layout.fillWidth: true
+            spacing: 6
+            Rectangle {
+              width: 11
+              height: 11
+              radius: 5.5
+              color: "transparent"
+              border.width: 1.5
+              border.color: dlg.authMethod === "quick" ? Theme.accent : Theme.muted
+              Rectangle {
+                anchors.centerIn: parent
+                width: 5
+                height: 5
+                radius: 2.5
+                visible: dlg.authMethod === "quick"
+                color: Theme.accent
+              }
+            }
+            Text {
+              Layout.fillWidth: true
+              text: "Inicio rápido (1 clic)"
+              color: Theme.foreground
+              font.family: Theme.fontFamily
+              font.pixelSize: 11
+              font.bold: true
+            }
+          }
+
+          Text {
+            Layout.fillWidth: true
+            text: "Directo en navegador (cuota compartida de rclone)."
+            color: Theme.muted
+            font.family: Theme.fontFamily
+            font.pixelSize: 10
+            wrapMode: Text.WordWrap
+          }
+        }
+
+        MouseArea {
+          anchors.fill: parent
+          cursorShape: Qt.PointingHandCursor
+          onClicked: dlg.authMethod = "quick"
+        }
+      }
+
+      Rectangle {
+        Layout.fillWidth: true
+        implicitHeight: Math.max(dlgQuickCol.implicitHeight, dlgApiOptCol.implicitHeight) + 16
+        radius: 8
+        color: dlg.authMethod === "custom_api" ? Theme.surfaceHover : Theme.surfaceDeep
+        border.width: dlg.authMethod === "custom_api" ? 1.5 : 1
+        border.color: dlg.authMethod === "custom_api" ? Theme.accent : Theme.border
+
+        ColumnLayout {
+          id: dlgApiOptCol
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.top: parent.top
+          anchors.margins: 8
+          spacing: 3
+
+          RowLayout {
+            Layout.fillWidth: true
+            spacing: 6
+            Rectangle {
+              width: 11
+              height: 11
+              radius: 5.5
+              color: "transparent"
+              border.width: 1.5
+              border.color: dlg.authMethod === "custom_api" ? Theme.accent : Theme.muted
+              Rectangle {
+                anchors.centerIn: parent
+                width: 5
+                height: 5
+                radius: 2.5
+                visible: dlg.authMethod === "custom_api"
+                color: Theme.accent
+              }
+            }
+            Text {
+              Layout.fillWidth: true
+              text: "API propia · Recomendado"
+              color: Theme.foreground
+              font.family: Theme.fontFamily
+              font.pixelSize: 11
+              font.bold: true
+            }
+          }
+
+          Text {
+            Layout.fillWidth: true
+            text: "Tu Client ID de Google Cloud (cuota dedicada)."
+            color: Theme.muted
+            font.family: Theme.fontFamily
+            font.pixelSize: 10
+            wrapMode: Text.WordWrap
+          }
+        }
+
+        MouseArea {
+          anchors.fill: parent
+          cursorShape: Qt.PointingHandCursor
+          onClicked: dlg.authMethod = "custom_api"
+        }
+      }
+    }
+
+    // Custom Google Drive API credentials box
+    Rectangle {
+      visible: dlg.authMethod === "custom_api"
+      Layout.fillWidth: true
+      implicitHeight: dlgApiCol.implicitHeight + 14
+      radius: 8
+      color: Theme.surfaceDeep
+      border.width: 1
+      border.color: dlg.customApiReady ? Theme.green : Theme.border
+
+      ColumnLayout {
+        id: dlgApiCol
+        anchors.fill: parent
+        anchors.margins: 7
+        spacing: 6
+
+        RowLayout {
+          Layout.fillWidth: true
+          spacing: 6
+
+          Text {
+            Layout.fillWidth: true
+            text: "Credenciales de Google Cloud"
+            color: Theme.foreground
+            font.family: Theme.fontFamily
+            font.pixelSize: 11
+            font.bold: true
+          }
+
+          Button {
+            visible: Drive.hasSavedCustomApi && !dlg.customApiReady
+            text: "Reutilizar API"
+            font.family: Theme.fontFamily
+            font.pixelSize: 10
+            leftPadding: 7
+            rightPadding: 7
+            topPadding: 2
+            bottomPadding: 2
+            onClicked: {
+              var saved = Drive.firstSavedCustomApi()
+              if (saved.clientId) {
+                dlg.customClientId = saved.clientId
+                dlg.customClientSecret = saved.clientSecret
+              }
+            }
+            background: Rectangle {
+              radius: 5
+              color: parent.hovered ? Theme.surfaceHover : Theme.surface
+              border.width: 1
+              border.color: Theme.green
+            }
+            contentItem: Text {
+              text: parent.text
+              color: Theme.green
+              font: parent.font
+              horizontalAlignment: Text.AlignHCenter
+              verticalAlignment: Text.AlignVCenter
+            }
+          }
+
+          Button {
+            text: "¿Cómo crearla?"
+            font.family: Theme.fontFamily
+            font.pixelSize: 10
+            leftPadding: 7
+            rightPadding: 7
+            topPadding: 2
+            bottomPadding: 2
+            onClicked: addApiGuide.open()
+            background: Rectangle {
+              radius: 5
+              color: parent.hovered ? Theme.surfaceHover : Theme.surface
+              border.width: 1
+              border.color: Theme.accent
+            }
+            contentItem: Text {
+              text: parent.text
+              color: Theme.accent
+              font: parent.font
+              horizontalAlignment: Text.AlignHCenter
+              verticalAlignment: Text.AlignVCenter
+            }
+          }
+        }
+
+        TextField {
+          id: dlgCidField
+          Layout.fillWidth: true
+          text: dlg.customClientId
+          placeholderText: "Client ID (.apps.googleusercontent.com)"
+          onTextChanged: dlg.customClientId = text
+          color: Theme.foreground
+          font.family: Theme.monoFamily
+          font.pixelSize: 11
+          background: Rectangle {
+            radius: 6
+            color: Theme.surface
+            border.width: 1
+            border.color: dlgCidField.activeFocus ? Theme.accent : Theme.border
+          }
+        }
+
+        RowLayout {
+          Layout.fillWidth: true
+          spacing: 6
+
+          TextField {
+            id: dlgSecField
+            Layout.fillWidth: true
+            text: dlg.customClientSecret
+            placeholderText: "Client Secret (GOCSPX-...)"
+            echoMode: dlg.showClientSecret ? TextInput.Normal : TextInput.Password
+            onTextChanged: dlg.customClientSecret = text
+            color: Theme.foreground
+            font.family: Theme.monoFamily
+            font.pixelSize: 11
+            background: Rectangle {
+              radius: 6
+              color: Theme.surface
+              border.width: 1
+              border.color: dlgSecField.activeFocus ? Theme.accent : Theme.border
+            }
+          }
+
+          Button {
+            text: dlg.showClientSecret ? "Ocultar" : "Ver"
+            font.family: Theme.fontFamily
+            font.pixelSize: 10
+            onClicked: dlg.showClientSecret = !dlg.showClientSecret
+            background: Rectangle {
+              radius: 6
+              color: parent.hovered ? Theme.surfaceHover : Theme.surface
+              border.width: 1
+              border.color: Theme.border
+            }
+            contentItem: Text {
+              text: parent.text
+              color: Theme.muted
+              font: parent.font
+              horizontalAlignment: Text.AlignHCenter
+              verticalAlignment: Text.AlignVCenter
+            }
+          }
+        }
+      }
+    }
+
+    // Connect new account OAuth button
     RowLayout {
       Layout.fillWidth: true
       spacing: 8
@@ -164,14 +454,22 @@ Dialog {
         Layout.fillWidth: true
         text: Drive.oauthRunning
           ? "Esperando autorización en el navegador…"
-          : (dlg.usingCustomApi ? "Conectar cuenta de Google Drive (API propia)" : "Conectar cuenta de Google Drive")
-        enabled: !Drive.oauthRunning && !dlg.apiPairIncomplete
+          : (dlg.authMethod === "custom_api"
+            ? "Conectar cuenta con API propia"
+            : "Conectar cuenta en el navegador")
+        enabled: !Drive.oauthRunning && (dlg.authMethod === "quick" || dlg.customApiReady)
         font.family: Theme.fontFamily
         font.pixelSize: 12
         font.bold: true
         topPadding: 8
         bottomPadding: 8
-        onClicked: Drive.startOAuthConnect("", dlg.customClientId, dlg.customClientSecret)
+        onClicked: {
+          if (dlg.authMethod === "custom_api") {
+            Drive.startOAuthConnect("", dlg.customClientId, dlg.customClientSecret)
+          } else {
+            Drive.startOAuthConnect("", "", "")
+          }
+        }
         background: Rectangle {
           radius: 7
           color: parent.hovered ? Theme.surfaceHover : Theme.surface
@@ -208,178 +506,6 @@ Dialog {
           font: parent.font
           horizontalAlignment: Text.AlignHCenter
           verticalAlignment: Text.AlignVCenter
-        }
-      }
-    }
-
-    // Optional custom Google Drive API card
-    Rectangle {
-      Layout.fillWidth: true
-      implicitHeight: dlgApiCol.implicitHeight + 14
-      radius: 8
-      color: Theme.surfaceDeep
-      border.width: 1
-      border.color: dlg.usingCustomApi ? Theme.green : Theme.border
-
-      ColumnLayout {
-        id: dlgApiCol
-        anchors.fill: parent
-        anchors.margins: 7
-        spacing: 6
-
-        RowLayout {
-          Layout.fillWidth: true
-          spacing: 6
-
-          Text {
-            Layout.fillWidth: true
-            text: (dlg.showCustomApi ? "▾ " : "▸ ")
-              + (dlg.usingCustomApi
-                ? "API propia de Google lista"
-                : "API propia de Google Drive (opcional · recomendado)")
-            color: dlg.usingCustomApi ? Theme.green : Theme.foreground
-            font.family: Theme.fontFamily
-            font.pixelSize: 11
-            font.bold: dlg.showCustomApi || dlg.usingCustomApi
-
-            MouseArea {
-              anchors.fill: parent
-              cursorShape: Qt.PointingHandCursor
-              onClicked: dlg.showCustomApi = !dlg.showCustomApi
-            }
-          }
-
-          Button {
-            visible: Drive.hasSavedCustomApi && !dlg.usingCustomApi
-            text: "Reutilizar API"
-            font.family: Theme.fontFamily
-            font.pixelSize: 10
-            leftPadding: 7
-            rightPadding: 7
-            topPadding: 2
-            bottomPadding: 2
-            onClicked: {
-              var saved = Drive.firstSavedCustomApi()
-              if (saved.clientId) {
-                dlg.customClientId = saved.clientId
-                dlg.customClientSecret = saved.clientSecret
-                dlg.showCustomApi = true
-              }
-            }
-            background: Rectangle {
-              radius: 5
-              color: parent.hovered ? Theme.surfaceHover : Theme.surface
-              border.width: 1
-              border.color: Theme.green
-            }
-            contentItem: Text {
-              text: parent.text
-              color: Theme.green
-              font: parent.font
-              horizontalAlignment: Text.AlignHCenter
-              verticalAlignment: Text.AlignVCenter
-            }
-          }
-
-          Button {
-            text: "Guía"
-            font.family: Theme.fontFamily
-            font.pixelSize: 10
-            leftPadding: 7
-            rightPadding: 7
-            topPadding: 2
-            bottomPadding: 2
-            onClicked: addApiGuide.open()
-            background: Rectangle {
-              radius: 5
-              color: parent.hovered ? Theme.surfaceHover : Theme.surface
-              border.width: 1
-              border.color: Theme.accent
-            }
-            contentItem: Text {
-              text: parent.text
-              color: Theme.accent
-              font: parent.font
-              horizontalAlignment: Text.AlignHCenter
-              verticalAlignment: Text.AlignVCenter
-            }
-          }
-        }
-
-        ColumnLayout {
-          visible: dlg.showCustomApi
-          Layout.fillWidth: true
-          spacing: 5
-
-          TextField {
-            id: dlgCidField
-            Layout.fillWidth: true
-            text: dlg.customClientId
-            placeholderText: "Client ID (.apps.googleusercontent.com)"
-            onTextChanged: dlg.customClientId = text
-            color: Theme.foreground
-            font.family: Theme.monoFamily
-            font.pixelSize: 11
-            background: Rectangle {
-              radius: 6
-              color: Theme.surface
-              border.width: 1
-              border.color: dlgCidField.activeFocus ? Theme.accent : Theme.border
-            }
-          }
-
-          RowLayout {
-            Layout.fillWidth: true
-            spacing: 6
-
-            TextField {
-              id: dlgSecField
-              Layout.fillWidth: true
-              text: dlg.customClientSecret
-              placeholderText: "Client Secret (GOCSPX-...)"
-              echoMode: dlg.showClientSecret ? TextInput.Normal : TextInput.Password
-              onTextChanged: dlg.customClientSecret = text
-              color: Theme.foreground
-              font.family: Theme.monoFamily
-              font.pixelSize: 11
-              background: Rectangle {
-                radius: 6
-                color: Theme.surface
-                border.width: 1
-                border.color: dlgSecField.activeFocus ? Theme.accent : Theme.border
-              }
-            }
-
-            Button {
-              text: dlg.showClientSecret ? "Ocultar" : "Ver"
-              font.family: Theme.fontFamily
-              font.pixelSize: 10
-              onClicked: dlg.showClientSecret = !dlg.showClientSecret
-              background: Rectangle {
-                radius: 6
-                color: parent.hovered ? Theme.surfaceHover : Theme.surface
-                border.width: 1
-                border.color: Theme.border
-              }
-              contentItem: Text {
-                text: parent.text
-                color: Theme.muted
-                font: parent.font
-                horizontalAlignment: Text.AlignHCenter
-                verticalAlignment: Text.AlignVCenter
-              }
-            }
-          }
-
-          Text {
-            visible: dlg.apiPairIncomplete
-            Layout.fillWidth: true
-            text: "Completa ambos campos o déjalos vacíos para usar el inicio rápido."
-            color: Theme.yellow
-            font.family: Theme.fontFamily
-            font.pixelSize: 10
-            wrapMode: Text.WordWrap
-          }
         }
       }
     }
