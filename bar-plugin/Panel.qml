@@ -147,24 +147,45 @@ Item {
     logLines = next
   }
 
+  function clearAccounts() {
+    accounts = []
+    selectedId = ""
+    localSyncing = false
+    externalSyncing = false
+    recentSuccess = false
+    resyncConfirmArmed = false
+    autoTimerEnabled = false
+    selectedMounted = false
+    liveQuotaUsed = -1
+    liveQuotaTotal = -1
+    liveSummary = ""
+    logLines = []
+  }
+
   function loadAccounts(raw) {
     try {
       var parsed = JSON.parse(String(raw || "{}"))
-      accounts = Array.isArray(parsed.accounts) ? parsed.accounts : []
-      if (accounts.length > 0) {
-        var found = false
-        for (var i = 0; i < accounts.length; i++) {
-          if (accounts[i].id === selectedId) { found = true; break }
-        }
-        if (!found) selectedId = accounts[0].id
-      } else {
-        selectedId = ""
+      var list = Array.isArray(parsed.accounts) ? parsed.accounts : []
+      if (list.length === 0) {
+        clearAccounts()
+        return
       }
-      if (currentAccount && liveSummary === "") {
+      accounts = list
+      var found = false
+      for (var i = 0; i < accounts.length; i++) {
+        if (accounts[i].id === selectedId) { found = true; break }
+      }
+      if (!found) {
+        selectedId = accounts[0].id
+        liveQuotaUsed = -1
+        liveQuotaTotal = -1
+        logLines = []
+      }
+      if (currentAccount) {
         liveSummary = String(currentAccount.lastSummary || "Listo")
       }
     } catch (e) {
-      accounts = []
+      clearAccounts()
     }
   }
 
@@ -303,7 +324,16 @@ Item {
     watchChanges: true
     printErrors: false
     onLoaded: root.loadAccounts(text())
+    onLoadFailed: root.clearAccounts()
     onFileChanged: reload()
+  }
+
+  // Detect newly created or removed accounts.json (e.g. after first-time onboarding or reset)
+  Timer {
+    interval: 5000
+    repeat: true
+    running: (!root.bar || (!root.bar.barHidden && !root.bar.sessionLocked)) && !root.syncing
+    onTriggered: cfgFile.reload()
   }
 
   Timer {
