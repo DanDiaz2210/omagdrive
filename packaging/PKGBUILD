@@ -1,0 +1,22 @@
+pkgname=omagdrive
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Native Qt Quick Google Drive manager (rclone bisync & cloud mount) for Omarchy"
+arch=('x86_64' 'aarch64')
+url="https://github.com/DanDiaz2210/omagdrive"
+license=('MIT')
+depends=('qt6-base' 'qt6-declarative' 'rclone' 'util-linux' 'libnotify')
+optdepends=('fuse3: mount Google Drive on demand as a virtual folder')
+makedepends=('cmake' 'gcc')
+source=()
+
+build() {
+  cmake -B build -S "$startdir" \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX=/usr
+  cmake --build build -j"$(nproc)"
+}
+
+package() {
+  DESTDIR="$pkgdir" cmake --install build
+}

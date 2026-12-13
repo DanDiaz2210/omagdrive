@@ -1,0 +1,1282 @@
+#include "DriveManager.h"
+
+#include <QCoreApplication>
+#include <QDateTime>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QRegularExpression>
+#include <QSaveFile>
+#include <QSet>
+#include <QStandardPaths>
+#include <QTextStream>
+#include <QThread>
+
+#include <csignal>
+#include <cstdio>
+
+DriveManager::DriveManager(QObject *parent)
+    : QObject(parent),
+      m_rootDir(QDir::homePath() + QStringLiteral("/OmaGDrive")) {
+  QDir().mkpath(m_rootDir);
+  loadConfig();
+  refreshEnvironment();
+  refreshMountStates();
+
+  if (!m_accounts.isEmpty() && m_selectedAccountId.isEmpty()) {
+    m_selectedAccountId = m_accounts.first().id;
+  }
+
+  for (const auto &acc : m_accounts) {
+    refreshQuota(acc.id);
+  }
+
+  connect(&m_pollTimer, &QTimer::timeout, this, &DriveManager::refreshMountStates);
+  m_pollTimer.start(8000);
+}
+
+DriveManager::~DriveManager() {
+  cancelOAuth();
+  for (QProcess *proc : m_syncProcs) {
+    if (proc) {
+      proc->kill();
+      proc->waitForFinished(1000);
+    }
+  }
+  for (QProcess *proc : m_quotaProcs) {
+    if (proc) {
+      proc->kill();
+      proc->waitForFinished(500);
+    }
+  }
+}
+
+QString DriveManager::configPath() const {
+  return QDir::homePath() + QStringLiteral("/.config/omagdrive/accounts.json");
+}
+
+QString DriveManager::systemdUserDir() const {
+  return QDir::homePath() + QStringLiteral("/.config/systemd/user");
+}
+
+QString DriveManager::slugify(const QString &input) const {
+  QString s = input.toLower().trimmed();
+  static const QRegularExpression nonAlnum(QStringLiteral("[^a-z0-9]+"));
+  s.replace(nonAlnum, QStringLiteral("-"));
+  while (s.startsWith('-')) s.remove(0, 1);
+  while (s.endsWith('-')) s.chop(1);
+  if (s.isEmpty()) s = QStringLiteral("cuenta");
+  return s;
+}
+
+QString DriveManager::sanitizeRemote(const QString &remote) const {
+  QString r = remote.trimmed();
+  while (r.endsWith(':')) r.chop(1);
+  static const QRegularExpression invalidChars(QStringLiteral("[^a-zA-Z0-9._-]"));
+  r.replace(invalidChars, QStringLiteral("-"));
+  if (r.isEmpty()) r = QStringLiteral("gdrive");
+  return r;
+}
+
+QString DriveManager::normalizeRemoteWithColon(const QString &remote) const {
+  return sanitizeRemote(remote) + QStringLiteral(":");
+}
+
+int DriveManager::findAccountIndex(const QString &id) const {
+  for (int i = 0; i < m_accounts.size(); ++i) {
+    if (m_accounts[i].id == id) return i;
+  }
+  return -1;
+}
+
+QVariantList DriveManager::accounts() const {
+  QVariantList list;
+  list.reserve(m_accounts.size());
+  for (const auto &acc : m_accounts) {
+    QVariantMap m;
+    m.insert(QStringLiteral("id"), acc.id);
+    m.insert(QStringLiteral("name"), acc.name);
+    m.insert(QStringLiteral("remote"), acc.remote);
+    m.insert(QStringLiteral("localPath"), acc.localPath);
+    m.insert(QStringLiteral("mode"), acc.mode);
+    m.insert(QStringLiteral("intervalMinutes"), acc.intervalMinutes);
+    m.insert(QStringLiteral("autoEnabled"), acc.autoEnabled);
+    m.insert(QStringLiteral("excludes"), acc.excludes);
+    m.insert(QStringLiteral("excludesText"), acc.excludes.join(QStringLiteral("\n")));
+    m.insert(QStringLiteral("lastStatus"), acc.lastStatus);
+    m.insert(QStringLiteral("lastSyncMs"), static_cast<double>(acc.lastSyncMs));
+    m.insert(QStringLiteral("lastSummary"), acc.lastSummary);
+    m.insert(QStringLiteral("quotaUsed"), acc.quotaUsed);
+    m.insert(QStringLiteral("quotaTotal"), acc.quotaTotal);
+    m.insert(QStringLiteral("busy"), acc.busy);
+    m.insert(QStringLiteral("busyMode"), acc.busyMode);
+    m.insert(QStringLiteral("progressPercent"), acc.progressPercent);
+    m.insert(QStringLiteral("progressTransferred"), acc.progressTransferred);
+    m.insert(QStringLiteral("progressSpeed"), acc.progressSpeed);
+    m.insert(QStringLiteral("progressEta"), acc.progressEta);
+    m.insert(QStringLiteral("progressFile"), acc.progressFile);
+    m.insert(QStringLiteral("mounted"), acc.mounted);
+    m.insert(QStringLiteral("logLines"), acc.logLines);
+    list.append(m);
+  }
+  return list;
+}
+
+QVariantMap DriveManager::getAccount(const QString &id) const {
+  const int idx = findAccountIndex(id);
+  if (idx < 0) return {};
+  return accounts().at(idx).toMap();
+}
+
+void DriveManager::setSelectedAccountId(const QString &id) {
+  if (m_selectedAccountId == id) return;
+  m_selectedAccountId = id;
+  emit selectedAccountIdChanged();
+}
+
+void DriveManager::setBanner(const QString &msg) {
+  if (m_statusBanner == msg) return;
+  m_statusBanner = msg;
+  emit statusBannerChanged();
+}
+
+void DriveManager::sendNotification(const QString &title, const QString &body, bool critical) const {
+  const QString bin = QStandardPaths::findExecutable(QStringLiteral("notify-send"));
+  if (bin.isEmpty()) return;
+  QProcess::startDetached(bin, {
+    QStringLiteral("-a"), QStringLiteral("OmaGDrive"),
+    QStringLiteral("-u"), critical ? QStringLiteral("critical") : QStringLiteral("normal"),
+    title, body
+  });
+}
+
+QList<DriveManager::OpenProcInfo> DriveManager::findOpenProcesses(const QString &dirPath) const {
+  QList<OpenProcInfo> found;
+  const QString cleanDir = QDir::cleanPath(dirPath);
+  if (cleanDir.isEmpty() || cleanDir == QStringLiteral("/") || cleanDir == QDir::homePath()) {
+    return found;
+  }
+  const QString prefix = cleanDir + QStringLiteral("/");
+  const qint64 selfPid = QCoreApplication::applicationPid();
+
+  QDir procDir(QStringLiteral("/proc"));
+  const QStringList pids = procDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+  for (const QString &pidStr : pids) {
+    bool ok = false;
+    const qint64 pid = pidStr.toLongLong(&ok);
+    if (!ok || pid <= 1 || pid == selfPid) continue;
+
+    bool matches = false;
+    const QString cwd = QFileInfo(QStringLiteral("/proc/%1/cwd").arg(pidStr)).symLinkTarget();
+    if (cwd == cleanDir || cwd.startsWith(prefix)) {
+      matches = true;
+    } else {
+      QDir fdDir(QStringLiteral("/proc/%1/fd").arg(pidStr));
+      const QStringList fds = fdDir.entryList(QDir::NoDotAndDotDot | QDir::AllEntries | QDir::System);
+      for (const QString &fd : fds) {
+        const QString target = QFileInfo(fdDir.filePath(fd)).symLinkTarget();
+        if (target == cleanDir || target.startsWith(prefix)) {
+          matches = true;
+          break;
+        }
+      }
+    }
+    if (!matches) continue;
+
+    QString comm = pidStr;
+    QFile cf(QStringLiteral("/proc/%1/comm").arg(pidStr));
+    if (cf.open(QIODevice::ReadOnly | QIODevice::Text)) {
+      const QString raw = QString::fromUtf8(cf.readAll()).trimmed();
+      if (!raw.isEmpty()) comm = raw;
+    }
+    if (comm == QStringLiteral("rclone") || comm == QStringLiteral("fusermount3")) continue;
+    found.append({pid, comm});
+  }
+  return found;
+}
+
+QStringList DriveManager::openProcessesForAccount(const QString &id) const {
+  const int idx = findAccountIndex(id);
+  if (idx < 0) return {};
+  const auto procs = findOpenProcesses(m_accounts[idx].localPath);
+  QSet<QString> uniqueNames;
+  for (const auto &p : procs) uniqueNames.insert(p.name);
+  QStringList sorted = uniqueNames.values();
+  sorted.sort(Qt::CaseInsensitive);
+  return sorted;
+}
+
+bool DriveManager::closeProcessesGracefully(const QString &dirPath, QStringList *stillOpenOut) const {
+  const auto procs = findOpenProcesses(dirPath);
+  if (procs.isEmpty()) return true;
+
+  for (const auto &p : procs) {
+    ::kill(static_cast<pid_t>(p.pid), SIGTERM);
+  }
+
+  QElapsedTimer timer;
+  timer.start();
+  while (timer.elapsed() < 4500) {
+    QThread::msleep(150);
+    if (findOpenProcesses(dirPath).isEmpty()) return true;
+  }
+
+  const auto remaining = findOpenProcesses(dirPath);
+  if (stillOpenOut) {
+    QSet<QString> names;
+    for (const auto &p : remaining) names.insert(p.name);
+    *stillOpenOut = names.values();
+  }
+  return remaining.isEmpty();
+}
+
+bool DriveManager::flushAndUnmountSync(const Account &acc, int timeoutMs) const {
+  const QString unit = QStringLiteral("omagdrive-mount-%1.service").arg(acc.id);
+  // Graceful systemctl stop sends SIGTERM to rclone mount so it finishes uploading
+  // any pending VFS write-back files to Google Drive before exiting and unmounting.
+  runSystemctl({QStringLiteral("--user"), QStringLiteral("stop"), unit});
+
+  QElapsedTimer timer;
+  timer.start();
+  while (isPathMounted(acc.localPath) && timer.elapsed() < timeoutMs) {
+    QThread::msleep(200);
+  }
+
+  if (isPathMounted(acc.localPath)) {
+    const QString fuseBin = QStandardPaths::findExecutable(QStringLiteral("fusermount3"));
+    if (!fuseBin.isEmpty()) {
+      QProcess::execute(fuseBin, {QStringLiteral("-u"), acc.localPath});
+      QThread::msleep(300);
+    }
+  }
+  return !isPathMounted(acc.localPath);
+}
+
+int DriveManager::runBisyncBlocking(const Account &acc, const QString &mode, QString *outputOut) const {
+  QDir().mkpath(acc.localPath);
+  QStringList args;
+  const QString lockFile = QStringLiteral("/tmp/omagdrive-%1.lock").arg(acc.id);
+  args << QStringLiteral("-E") << QStringLiteral("99") << QStringLiteral("-n") << lockFile
+       << QStringLiteral("/usr/bin/rclone") << QStringLiteral("bisync")
+       << acc.remote << acc.localPath
+       << QStringLiteral("--check-first") << QStringLiteral("--verbose") << QStringLiteral("--fast-list");
+  for (const QString &pattern : acc.excludes) {
+    args << QStringLiteral("--exclude") << pattern;
+  }
+  if (mode == QStringLiteral("dry-run")) args << QStringLiteral("--dry-run");
+  if (mode == QStringLiteral("resync")) args << QStringLiteral("--resync");
+
+  QProcess proc;
+  proc.setProcessChannelMode(QProcess::MergedChannels);
+  proc.start(QStringLiteral("/usr/bin/flock"), args);
+  proc.waitForFinished(-1);
+  if (outputOut) *outputOut = QString::fromUtf8(proc.readAllStandardOutput());
+  return proc.exitStatus() == QProcess::NormalExit ? proc.exitCode() : 1;
+}
+
+bool DriveManager::clearFolderContentsSafely(const QString &dirPath) const {
+  const QString clean = QDir::cleanPath(dirPath);
+  const QString home = QDir::cleanPath(QDir::homePath());
+  // Never allow clearing root, home, or OmaGDrive root itself
+  if (clean.isEmpty() || clean == QStringLiteral("/") || clean == home || clean == QDir::cleanPath(m_rootDir)) {
+    return false;
+  }
+  if (isPathMounted(clean)) return false;
+
+  QDir dir(clean);
+  if (!dir.exists()) return QDir().mkpath(clean);
+
+  const QFileInfoList entries = dir.entryInfoList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot);
+  for (const QFileInfo &entry : entries) {
+    if (entry.isDir() && !entry.isSymLink()) {
+      if (!QDir(entry.absoluteFilePath()).removeRecursively()) return false;
+    } else {
+      if (!QFile::remove(entry.absoluteFilePath())) return false;
+    }
+  }
+  return true;
+}
+
+void DriveManager::refreshEnvironment() {
+  const QString rcloneBin = QStandardPaths::findExecutable(QStringLiteral("rclone"));
+  const QString fuseBin = QStandardPaths::findExecutable(QStringLiteral("fusermount3"));
+  m_hasRclone = !rcloneBin.isEmpty();
+  m_hasFuse3 = !fuseBin.isEmpty();
+  m_rcloneVersion.clear();
+  m_existingRemotes.clear();
+
+  if (m_hasRclone) {
+    QProcess verProc;
+    verProc.start(rcloneBin, {QStringLiteral("version")});
+    if (verProc.waitForFinished(3000)) {
+      const QString firstLine = QString::fromUtf8(verProc.readAllStandardOutput()).section('\n', 0, 0).trimmed();
+      m_rcloneVersion = firstLine;
+    }
+
+    QProcess listProc;
+    listProc.start(rcloneBin, {QStringLiteral("listremotes"), QStringLiteral("--long")});
+    if (listProc.waitForFinished(3000)) {
+      const QStringList lines = QString::fromUtf8(listProc.readAllStandardOutput()).split('\n', Qt::SkipEmptyParts);
+      for (const QString &line : lines) {
+        const QStringList cols = line.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts);
+        if (cols.size() >= 2 && cols[1].compare(QStringLiteral("drive"), Qt::CaseInsensitive) == 0) {
+          m_existingRemotes.append(cols[0]);
+        }
+      }
+    }
+  }
+
+  emit environmentChanged();
+}
+
+void DriveManager::installDependencies() {
+  QStringList pkgs;
+  if (!m_hasRclone) pkgs << QStringLiteral("rclone");
+  if (!m_hasFuse3) pkgs << QStringLiteral("fuse3");
+  if (pkgs.isEmpty()) {
+    setBanner(QStringLiteral("Todas las dependencias (rclone y fuse3) ya están instaladas."));
+    return;
+  }
+
+  const QString cmd = QStringLiteral("sudo pacman -S --needed ") + pkgs.join(' ')
+                      + QStringLiteral("; echo; read -p 'Presiona Enter para cerrar...'");
+
+  const QString termBin = QStandardPaths::findExecutable(QStringLiteral("xdg-terminal-exec"));
+  if (!termBin.isEmpty()) {
+    QProcess::startDetached(termBin, {QStringLiteral("bash"), QStringLiteral("-c"), cmd});
+  } else {
+    const QString ghostty = QStandardPaths::findExecutable(QStringLiteral("ghostty"));
+    const QString alacritty = QStandardPaths::findExecutable(QStringLiteral("alacritty"));
+    if (!ghostty.isEmpty()) {
+      QProcess::startDetached(ghostty, {QStringLiteral("-e"), QStringLiteral("bash"), QStringLiteral("-c"), cmd});
+    } else if (!alacritty.isEmpty()) {
+      QProcess::startDetached(alacritty, {QStringLiteral("-e"), QStringLiteral("bash"), QStringLiteral("-c"), cmd});
+    }
+  }
+  setBanner(QStringLiteral("Instalando dependencias en terminal. Al terminar, pulsa 'Reverificar'."));
+}
+
+void DriveManager::startOAuthConnect(const QString &remoteName) {
+  if (!m_hasRclone) {
+    emit oauthFinished(false, QString(), QStringLiteral("Instala rclone primero."));
+    return;
+  }
+  cancelOAuth();
+
+  const QString cleanName = sanitizeRemote(remoteName);
+  m_oauthRemote = cleanName + QStringLiteral(":");
+  m_oauthStatus = QStringLiteral("Abriendo navegador para autorizar '%1'…").arg(cleanName);
+
+  m_oauthProc = new QProcess(this);
+  m_oauthProc->setProcessChannelMode(QProcess::MergedChannels);
+
+  connect(m_oauthProc, &QProcess::readyReadStandardOutput, this, [this]() {
+    if (!m_oauthProc) return;
+    const QString chunk = QString::fromUtf8(m_oauthProc->readAllStandardOutput()).trimmed();
+    if (chunk.contains(QStringLiteral("http://127.0.0.1"))) {
+      m_oauthStatus = QStringLiteral("Completa el inicio de sesión de Google en tu navegador…");
+      emit oauthChanged();
+    }
+  });
+
+  connect(m_oauthProc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+          this, [this, cleanName](int exitCode, QProcess::ExitStatus exitStatus) {
+    QString output;
+    if (m_oauthProc) {
+      output = QString::fromUtf8(m_oauthProc->readAllStandardOutput()).trimmed();
+      m_oauthProc->deleteLater();
+      m_oauthProc = nullptr;
+    }
+
+    const bool ok = (exitStatus == QProcess::NormalExit && exitCode == 0);
+    if (ok) {
+      m_oauthStatus = QStringLiteral("Cuenta conectada como %1:").arg(cleanName);
+      refreshEnvironment();
+    } else {
+      m_oauthStatus = QStringLiteral("No se completó la autorización (%1).").arg(output.left(120));
+    }
+    emit oauthChanged();
+    emit oauthFinished(ok, cleanName + QStringLiteral(":"), m_oauthStatus);
+  });
+
+  m_oauthProc->start(QStringLiteral("rclone"), {
+    QStringLiteral("config"), QStringLiteral("create"), cleanName, QStringLiteral("drive")
+  });
+  emit oauthChanged();
+}
+
+void DriveManager::cancelOAuth() {
+  if (!m_oauthProc) return;
+  m_oauthProc->kill();
+  m_oauthProc->waitForFinished(500);
+  m_oauthProc->deleteLater();
+  m_oauthProc = nullptr;
+  m_oauthStatus.clear();
+  emit oauthChanged();
+}
+
+QString DriveManager::suggestedLocalPath(const QString &accountName) const {
+  QString clean = accountName.trimmed();
+  static const QRegularExpression slashRe(QStringLiteral("[/\\\\]+"));
+  clean.replace(slashRe, QStringLiteral("-"));
+  if (clean.isEmpty()) clean = QStringLiteral("Personal");
+  return m_rootDir + QStringLiteral("/") + clean;
+}
+
+QString DriveManager::addAccount(
+    const QString &name,
+    const QString &remote,
+    const QString &mode,
+    int intervalMinutes,
+    bool autoEnabled,
+    const QString &customLocalPath,
+    bool runInitialAction) {
+  Account acc;
+  acc.name = name.trimmed().isEmpty() ? QStringLiteral("Personal") : name.trimmed();
+
+  QString baseId = slugify(acc.name);
+  QString id = baseId;
+  int suffix = 2;
+  while (findAccountIndex(id) >= 0) {
+    id = QStringLiteral("%1-%2").arg(baseId).arg(suffix++);
+  }
+  acc.id = id;
+  acc.remote = normalizeRemoteWithColon(remote);
+  acc.localPath = customLocalPath.trimmed().isEmpty() ? suggestedLocalPath(acc.name) : customLocalPath.trimmed();
+  if (acc.localPath.startsWith(QStringLiteral("~/"))) {
+    acc.localPath = QDir::homePath() + acc.localPath.mid(1);
+  }
+  acc.mode = (mode == QStringLiteral("mount")) ? QStringLiteral("mount") : QStringLiteral("bisync");
+  acc.intervalMinutes = qBound(5, intervalMinutes, 120);
+  acc.autoEnabled = autoEnabled;
+  acc.lastSummary = acc.mode == QStringLiteral("mount")
+                        ? QStringLiteral("Listo para montar en la nube")
+                        : QStringLiteral("Listo para primera sincronización");
+
+  QDir().mkpath(m_rootDir);
+  QDir().mkpath(acc.localPath);
+
+  m_accounts.append(acc);
+  m_selectedAccountId = acc.id;
+  saveConfig();
+  syncSystemdUnitsFor(acc);
+
+  emit accountsChanged();
+  emit selectedAccountIdChanged();
+
+  refreshQuota(acc.id);
+  if (runInitialAction) {
+    if (acc.mode == QStringLiteral("mount")) {
+      mountAccount(acc.id);
+    } else {
+      syncAccount(acc.id, QStringLiteral("resync"));
+    }
+  }
+  return acc.id;
+}
+
+void DriveManager::removeAccount(const QString &id, bool deleteLocalFiles) {
+  const int idx = findAccountIndex(id);
+  if (idx < 0) return;
+
+  const Account acc = m_accounts.at(idx);
+  if (acc.mounted) flushAndUnmountSync(acc, 15000);
+  if (m_syncProcs.contains(id)) {
+    QProcess *p = m_syncProcs.take(id);
+    if (p) {
+      p->kill();
+      p->deleteLater();
+    }
+  }
+  removeSystemdUnitsFor(id);
+
+  if (deleteLocalFiles && !acc.localPath.isEmpty() && acc.localPath.startsWith(m_rootDir + QStringLiteral("/"))) {
+    QDir(acc.localPath).removeRecursively();
+  }
+
+  m_accounts.removeAt(idx);
+  if (m_selectedAccountId == id) {
+    m_selectedAccountId = m_accounts.isEmpty() ? QString() : m_accounts.first().id;
+    emit selectedAccountIdChanged();
+  }
+  saveConfig();
+  emit accountsChanged();
+}
+
+void DriveManager::updateAccountMode(const QString &id, const QString &mode) {
+  switchAccountModeSafe(id, mode, true);
+}
+
+void DriveManager::switchAccountModeSafe(const QString &id, const QString &targetMode, bool closeOpenProcesses) {
+  const int idx = findAccountIndex(id);
+  if (idx < 0) return;
+  const QString nextMode = (targetMode == QStringLiteral("mount")) ? QStringLiteral("mount") : QStringLiteral("bisync");
+  if (m_accounts[idx].mode == nextMode || m_accounts[idx].busy) return;
+
+  Account &acc = m_accounts[idx];
+
+  if (nextMode == QStringLiteral("bisync")) {
+    // --- TRANSITION: Cloud Mount (bajo demanda) -> Local Bisync ---
+    // 1) Close open files gracefully so no document is left dirty.
+    acc.busy = true;
+    acc.busyMode = QStringLiteral("switch-to-bisync");
+    acc.logLines.clear();
+    appendAccountLog(acc, QStringLiteral("Preparando cambio seguro a Copia local (Bisync)…"));
+    emit accountsChanged();
+
+    QStringList stillOpen;
+    if (closeOpenProcesses) {
+      const QStringList openNames = openProcessesForAccount(id);
+      if (!openNames.isEmpty()) {
+        appendAccountLog(acc, QStringLiteral("Cerrando archivos abiertos (%1)…").arg(openNames.join(QStringLiteral(", "))));
+        emit accountsChanged();
+        if (!closeProcessesGracefully(acc.localPath, &stillOpen)) {
+          acc.busy = false;
+          acc.busyMode.clear();
+          acc.lastStatus = QStringLiteral("error");
+          acc.lastSummary = QStringLiteral("Cambio cancelado: cierra manualmente %1 para no perder datos.").arg(stillOpen.join(QStringLiteral(", ")));
+          appendAccountLog(acc, QStringLiteral("✗ ") + acc.lastSummary);
+          sendNotification(QStringLiteral("OmaGDrive · %1").arg(acc.name), acc.lastSummary, true);
+          emit accountsChanged();
+          return;
+        }
+      }
+    } else if (!openProcessesForAccount(id).isEmpty()) {
+      acc.busy = false;
+      acc.busyMode.clear();
+      acc.lastSummary = QStringLiteral("Cierra los archivos abiertos antes de cambiar de modo.");
+      appendAccountLog(acc, QStringLiteral("✗ Hay archivos abiertos en la unidad."));
+      emit accountsChanged();
+      return;
+    }
+
+    // 2) Graceful stop of rclone mount: flushes ALL pending VFS uploads to Google Drive before unmounting.
+    if (isPathMounted(acc.localPath)) {
+      appendAccountLog(acc, QStringLiteral("Subiendo cambios pendientes de caché VFS y desmontando unidad…"));
+      emit accountsChanged();
+      if (!flushAndUnmountSync(acc, 25000)) {
+        acc.busy = false;
+        acc.busyMode.clear();
+        acc.lastStatus = QStringLiteral("error");
+        acc.lastSummary = QStringLiteral("No se pudo desmontar con seguridad (aún en uso). Sin cambios aplicados.");
+        appendAccountLog(acc, QStringLiteral("✗ Desmontaje abortado para proteger tus datos."));
+        sendNotification(QStringLiteral("OmaGDrive · %1").arg(acc.name), acc.lastSummary, true);
+        emit accountsChanged();
+        return;
+      }
+    }
+
+    // 3) Switch units to bisync and launch initial --resync so Drive -> Local is initialized cleanly.
+    acc.mounted = false;
+    acc.busy = false;
+    acc.busyMode.clear();
+    removeSystemdUnitsFor(id);
+    acc.mode = QStringLiteral("bisync");
+    acc.lastSummary = QStringLiteral("Unidad vaciada en Drive. Iniciando copia local inicial…");
+    saveConfig();
+    syncSystemdUnitsFor(acc);
+    emit accountsChanged();
+
+    syncAccount(id, QStringLiteral("resync"));
+    return;
+  }
+
+  // --- TRANSITION: Local Bisync -> Cloud Mount (bajo demanda) ---
+  if (!m_hasFuse3) {
+    setBanner(QStringLiteral("Instala fuse3 antes de cambiar a modo nube."));
+    return;
+  }
+
+  acc.busy = true;
+  acc.busyMode = QStringLiteral("switch-to-mount");
+  acc.logLines.clear();
+  appendAccountLog(acc, QStringLiteral("Preparando cambio seguro a Modo nube (bajo demanda)…"));
+  emit accountsChanged();
+
+  // 1) Check/close open files so nothing writes while we do final sync & clear local copy.
+  QStringList stillOpen;
+  if (closeOpenProcesses) {
+    const QStringList openNames = openProcessesForAccount(id);
+    if (!openNames.isEmpty()) {
+      appendAccountLog(acc, QStringLiteral("Cerrando archivos abiertos (%1)…").arg(openNames.join(QStringLiteral(", "))));
+      emit accountsChanged();
+      if (!closeProcessesGracefully(acc.localPath, &stillOpen)) {
+        acc.busy = false;
+        acc.busyMode.clear();
+        acc.lastStatus = QStringLiteral("error");
+        acc.lastSummary = QStringLiteral("Cambio cancelado: cierra %1 antes de liberar la copia local.").arg(stillOpen.join(QStringLiteral(", ")));
+        appendAccountLog(acc, QStringLiteral("✗ ") + acc.lastSummary);
+        emit accountsChanged();
+        return;
+      }
+    }
+  }
+
+  // 2) Mandatory final bisync to guarantee every local edit is safely in Google Drive!
+  appendAccountLog(acc, QStringLiteral("Ejecutando sincronización final hacia Google Drive…"));
+  emit accountsChanged();
+
+  QStringList args;
+  const QString lockFile = QStringLiteral("/tmp/omagdrive-%1.lock").arg(acc.id);
+  args << QStringLiteral("-E") << QStringLiteral("99") << QStringLiteral("-n") << lockFile
+       << QStringLiteral("/usr/bin/rclone") << QStringLiteral("bisync")
+       << acc.remote << acc.localPath
+       << QStringLiteral("--check-first") << QStringLiteral("--verbose") << QStringLiteral("--fast-list")
+       << QStringLiteral("--stats=1s") << QStringLiteral("--stats-one-line") << QStringLiteral("--stats-log-level=NOTICE");
+  for (const QString &pattern : acc.excludes) {
+    args << QStringLiteral("--exclude") << pattern;
+  }
+
+  resetAccountProgress(acc);
+  auto *proc = new QProcess(this);
+  proc->setProcessChannelMode(QProcess::MergedChannels);
+  m_syncProcs.insert(id, proc);
+
+  connect(proc, &QProcess::readyReadStandardOutput, this, [this, id, proc]() {
+    const int i = findAccountIndex(id);
+    if (i < 0) return;
+    for (const QString &l : QString::fromUtf8(proc->readAllStandardOutput()).split('\n', Qt::SkipEmptyParts)) {
+      parseRcloneProgressLine(m_accounts[i], l);
+    }
+    emit accountsChanged();
+  });
+
+  connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+          this, [this, id, proc](int exitCode, QProcess::ExitStatus exitStatus) {
+    m_syncProcs.remove(id);
+    const QString tail = QString::fromUtf8(proc->readAllStandardOutput());
+    proc->deleteLater();
+
+    const int i = findAccountIndex(id);
+    if (i < 0) return;
+    Account &a = m_accounts[i];
+    for (const QString &l : tail.split('\n', Qt::SkipEmptyParts)) parseRcloneProgressLine(a, l);
+    a.busy = false;
+    a.busyMode.clear();
+    resetAccountProgress(a);
+
+    if (exitStatus != QProcess::NormalExit || exitCode != 0) {
+      a.lastStatus = QStringLiteral("error");
+      a.lastSummary = QStringLiteral("Cambio cancelado: la sincronización final falló (código %1). Tus archivos locales siguen intactos.").arg(exitCode);
+      appendAccountLog(a, QStringLiteral("✗ Abortado para evitar pérdida de datos."));
+      sendNotification(QStringLiteral("OmaGDrive · %1").arg(a.name), a.lastSummary, true);
+      saveConfig();
+      emit accountsChanged();
+      return;
+    }
+
+    // 3) Final bisync succeeded! Safely clear local mirror so rclone mount mounts cleanly without hidden files.
+    appendAccountLog(a, QStringLiteral("✓ Cambios asegurados en Google Drive. Liberando copia local…"));
+    if (!clearFolderContentsSafely(a.localPath)) {
+      a.lastStatus = QStringLiteral("error");
+      a.lastSummary = QStringLiteral("No se pudo limpiar la carpeta local antes de montar.");
+      appendAccountLog(a, QStringLiteral("✗ ") + a.lastSummary);
+      emit accountsChanged();
+      return;
+    }
+
+    removeSystemdUnitsFor(id);
+    a.mode = QStringLiteral("mount");
+    a.lastStatus = QStringLiteral("ok");
+    a.lastSyncMs = QDateTime::currentMSecsSinceEpoch();
+    a.lastSummary = QStringLiteral("Montando unidad en la nube…");
+    saveConfig();
+    syncSystemdUnitsFor(a);
+    emit accountsChanged();
+
+    mountAccount(id);
+  });
+
+  proc->start(QStringLiteral("/usr/bin/flock"), args);
+}
+
+void DriveManager::updateAccountSchedule(const QString &id, bool autoEnabled, int intervalMinutes) {
+  const int idx = findAccountIndex(id);
+  if (idx < 0) return;
+  m_accounts[idx].autoEnabled = autoEnabled;
+  m_accounts[idx].intervalMinutes = qBound(5, intervalMinutes, 120);
+  saveConfig();
+  syncSystemdUnitsFor(m_accounts[idx]);
+  emit accountsChanged();
+}
+
+void DriveManager::updateAccountExcludes(const QString &id, const QString &excludesText) {
+  const int idx = findAccountIndex(id);
+  if (idx < 0) return;
+  QStringList list;
+  for (const QString &raw : excludesText.split('\n')) {
+    const QString cleaned = raw.trimmed();
+    if (!cleaned.isEmpty()) list.append(cleaned);
+  }
+  m_accounts[idx].excludes = list;
+  saveConfig();
+  syncSystemdUnitsFor(m_accounts[idx]);
+  emit accountsChanged();
+}
+
+void DriveManager::syncAccount(const QString &id, const QString &mode) {
+  const int idx = findAccountIndex(id);
+  if (idx < 0) return;
+  if (!m_hasRclone) {
+    setBanner(QStringLiteral("No se encontró rclone instalado."));
+    return;
+  }
+  if (m_accounts[idx].busy) return;
+
+  Account &acc = m_accounts[idx];
+  QDir().mkpath(acc.localPath);
+
+  const QString effectiveMode = (mode == QStringLiteral("dry-run") || mode == QStringLiteral("resync"))
+                                    ? mode
+                                    : QStringLiteral("bisync");
+  acc.busy = true;
+  acc.busyMode = effectiveMode;
+  resetAccountProgress(acc);
+  acc.logLines.clear();
+  appendAccountLog(acc, effectiveMode == QStringLiteral("dry-run")
+                            ? QStringLiteral("Iniciando simulación (--dry-run)…")
+                            : (effectiveMode == QStringLiteral("resync")
+                                   ? QStringLiteral("Iniciando descarga y sincronización inicial (--resync)…")
+                                   : QStringLiteral("Iniciando sincronización bidireccional…")));
+  acc.lastSummary = effectiveMode == QStringLiteral("dry-run")
+                        ? QStringLiteral("Simulando cambios…")
+                        : (effectiveMode == QStringLiteral("resync")
+                               ? QStringLiteral("Descargando y sincronizando datos…")
+                               : QStringLiteral("Sincronizando…"));
+  emit accountsChanged();
+
+  QStringList args;
+  const QString lockFile = QStringLiteral("/tmp/omagdrive-%1.lock").arg(acc.id);
+  args << QStringLiteral("-E") << QStringLiteral("99") << QStringLiteral("-n") << lockFile
+       << QStringLiteral("/usr/bin/rclone") << QStringLiteral("bisync")
+       << acc.remote << acc.localPath
+       << QStringLiteral("--check-first") << QStringLiteral("--verbose") << QStringLiteral("--fast-list")
+       << QStringLiteral("--stats=1s") << QStringLiteral("--stats-one-line") << QStringLiteral("--stats-log-level=NOTICE");
+  for (const QString &pattern : acc.excludes) {
+    args << QStringLiteral("--exclude") << pattern;
+  }
+  if (effectiveMode == QStringLiteral("dry-run")) args << QStringLiteral("--dry-run");
+  if (effectiveMode == QStringLiteral("resync")) args << QStringLiteral("--resync");
+
+  auto *proc = new QProcess(this);
+  proc->setProcessChannelMode(QProcess::MergedChannels);
+  m_syncProcs.insert(id, proc);
+
+  connect(proc, &QProcess::readyReadStandardOutput, this, [this, id, proc]() {
+    const int i = findAccountIndex(id);
+    if (i < 0) return;
+    const QStringList lines = QString::fromUtf8(proc->readAllStandardOutput()).split('\n', Qt::SkipEmptyParts);
+    for (const QString &l : lines) parseRcloneProgressLine(m_accounts[i], l);
+    emit accountsChanged();
+  });
+
+  connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+          this, [this, id, effectiveMode, proc](int exitCode, QProcess::ExitStatus exitStatus) {
+    m_syncProcs.remove(id);
+    const QString tail = QString::fromUtf8(proc->readAllStandardOutput());
+    proc->deleteLater();
+
+    const int i = findAccountIndex(id);
+    if (i < 0) return;
+    Account &a = m_accounts[i];
+    for (const QString &l : tail.split('\n', Qt::SkipEmptyParts)) parseRcloneProgressLine(a, l);
+    a.busy = false;
+    a.busyMode.clear();
+    resetAccountProgress(a);
+
+    if (exitStatus == QProcess::NormalExit && exitCode == 0) {
+      if (effectiveMode == QStringLiteral("dry-run")) {
+        a.lastSummary = QStringLiteral("Simulación completada (sin cambios)");
+        appendAccountLog(a, QStringLiteral("✓ Simulación terminada sin errores."));
+        sendNotification(QStringLiteral("OmaGDrive · %1").arg(a.name), a.lastSummary, false);
+      } else {
+        a.lastStatus = QStringLiteral("ok");
+        a.lastSyncMs = QDateTime::currentMSecsSinceEpoch();
+        a.lastSummary = effectiveMode == QStringLiteral("resync")
+                            ? QStringLiteral("Resync completado con éxito")
+                            : QStringLiteral("Sincronizado correctamente");
+        appendAccountLog(a, QStringLiteral("✓ Sincronización completada."));
+        sendNotification(QStringLiteral("OmaGDrive · %1").arg(a.name), a.lastSummary, false);
+        refreshQuota(id);
+      }
+    } else if (exitCode == 99) {
+      a.lastSummary = QStringLiteral("Ya hay una sincronización en curso");
+      appendAccountLog(a, QStringLiteral("Aviso: otra sincronización está usando el bloqueo."));
+      sendNotification(QStringLiteral("OmaGDrive · %1").arg(a.name), a.lastSummary, false);
+    } else {
+      a.lastStatus = QStringLiteral("error");
+      a.lastSyncMs = QDateTime::currentMSecsSinceEpoch();
+      a.lastSummary = QStringLiteral("Error al sincronizar (código %1)").arg(exitCode);
+      appendAccountLog(a, QStringLiteral("✗ Error (código %1). Si bisync perdió estado, usa Recuperar (--resync).").arg(exitCode));
+      sendNotification(QStringLiteral("OmaGDrive · %1").arg(a.name), a.lastSummary, true);
+    }
+
+    saveConfig();
+    emit accountsChanged();
+  });
+
+  proc->start(QStringLiteral("/usr/bin/flock"), args);
+}
+
+void DriveManager::mountAccount(const QString &id) {
+  const int idx = findAccountIndex(id);
+  if (idx < 0) return;
+  if (!m_hasRclone || !m_hasFuse3) {
+    setBanner(QStringLiteral("Se requiere rclone y fuse3 para montar el disco en la nube."));
+    return;
+  }
+
+  Account &acc = m_accounts[idx];
+  QDir().mkpath(acc.localPath);
+  syncSystemdUnitsFor(acc);
+
+  const QString unit = QStringLiteral("omagdrive-mount-%1.service").arg(acc.id);
+  runSystemctl({QStringLiteral("--user"), QStringLiteral("start"), unit});
+
+  QTimer::singleShot(900, this, [this, id]() {
+    refreshMountStates();
+    const int i = findAccountIndex(id);
+    if (i < 0) return;
+    if (m_accounts[i].mounted) {
+      m_accounts[i].lastStatus = QStringLiteral("ok");
+      m_accounts[i].lastSyncMs = QDateTime::currentMSecsSinceEpoch();
+      m_accounts[i].lastSummary = QStringLiteral("Montado bajo demanda en %1").arg(m_accounts[i].localPath);
+      appendAccountLog(m_accounts[i], QStringLiteral("✓ Unidad montada con caché VFS."));
+      sendNotification(QStringLiteral("OmaGDrive · %1").arg(m_accounts[i].name), QStringLiteral("Disco montado correctamente"), false);
+    } else {
+      m_accounts[i].lastStatus = QStringLiteral("error");
+      m_accounts[i].lastSummary = QStringLiteral("No se pudo montar la unidad. Revisa rclone/fuse3.");
+      appendAccountLog(m_accounts[i], QStringLiteral("✗ Falló el montaje de la unidad."));
+    }
+    saveConfig();
+    emit accountsChanged();
+  });
+}
+
+void DriveManager::unmountAccount(const QString &id) {
+  const int idx = findAccountIndex(id);
+  if (idx < 0) return;
+
+  Account &acc = m_accounts[idx];
+  if (!flushAndUnmountSync(acc, 20000)) {
+    acc.lastStatus = QStringLiteral("error");
+    acc.lastSummary = QStringLiteral("No se pudo desmontar: cierra archivos abiertos primero.");
+    appendAccountLog(acc, QStringLiteral("✗ Unidad ocupada, desmontaje cancelado."));
+    emit accountsChanged();
+    return;
+  }
+
+  refreshMountStates();
+  acc.lastSummary = QStringLiteral("Cambios subidos y unidad desmontada");
+  appendAccountLog(acc, QStringLiteral("✓ Unidad desmontada de forma segura."));
+  saveConfig();
+  emit accountsChanged();
+}
+
+void DriveManager::refreshQuota(const QString &id) {
+  const int idx = findAccountIndex(id);
+  if (idx < 0 || !m_hasRclone || m_quotaProcs.contains(id)) return;
+
+  const QString remote = m_accounts[idx].remote;
+  auto *proc = new QProcess(this);
+  m_quotaProcs.insert(id, proc);
+
+  connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+          this, [this, id, proc](int exitCode, QProcess::ExitStatus exitStatus) {
+    m_quotaProcs.remove(id);
+    const QByteArray raw = proc->readAllStandardOutput();
+    proc->deleteLater();
+    if (exitStatus != QProcess::NormalExit || exitCode != 0) return;
+
+    const int i = findAccountIndex(id);
+    if (i < 0) return;
+    const QJsonDocument doc = QJsonDocument::fromJson(raw);
+    if (!doc.isObject()) return;
+    const QJsonObject obj = doc.object();
+    if (obj.contains(QStringLiteral("used"))) m_accounts[i].quotaUsed = obj.value(QStringLiteral("used")).toDouble(-1);
+    if (obj.contains(QStringLiteral("total"))) m_accounts[i].quotaTotal = obj.value(QStringLiteral("total")).toDouble(-1);
+    saveConfig();
+    emit accountsChanged();
+  });
+
+  proc->start(QStringLiteral("/usr/bin/rclone"), {QStringLiteral("about"), remote, QStringLiteral("--json")});
+}
+
+bool DriveManager::isPathMounted(const QString &path) const {
+  QFile f(QStringLiteral("/proc/mounts"));
+  if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) return false;
+  const QString target = QDir::cleanPath(path);
+  QTextStream in(&f);
+  while (!in.atEnd()) {
+    const QStringList parts = in.readLine().split(' ');
+    if (parts.size() >= 2 && QDir::cleanPath(parts[1]) == target) return true;
+  }
+  return false;
+}
+
+void DriveManager::refreshMountStates() {
+  bool changed = false;
+  for (auto &acc : m_accounts) {
+    const bool m = isPathMounted(acc.localPath);
+    if (acc.mounted != m) {
+      acc.mounted = m;
+      changed = true;
+    }
+  }
+  if (changed) emit accountsChanged();
+}
+
+void DriveManager::openAccountFolder(const QString &id) {
+  const int idx = findAccountIndex(id);
+  if (idx < 0) return;
+  QDir().mkpath(m_accounts[idx].localPath);
+  QProcess::startDetached(QStringLiteral("xdg-open"), {m_accounts[idx].localPath});
+}
+
+void DriveManager::openRootFolder() {
+  QDir().mkpath(m_rootDir);
+  QProcess::startDetached(QStringLiteral("xdg-open"), {m_rootDir});
+}
+
+void DriveManager::resetAccountProgress(Account &acc) {
+  acc.progressPercent = -1;
+  acc.progressTransferred.clear();
+  acc.progressSpeed.clear();
+  acc.progressEta.clear();
+  acc.progressFile.clear();
+}
+
+void DriveManager::parseRcloneProgressLine(Account &acc, const QString &line) {
+  QString clean = line.trimmed();
+  if (clean.isEmpty()) return;
+  static const QRegularExpression prefixRe(QStringLiteral(R"(^\d{4}/\d{2}/\d{2}\s+\d{2}:\d{2}:\d{2}\s+(INFO|NOTICE|ERROR)\s*:\s*)"));
+  clean.remove(prefixRe);
+  clean = clean.trimmed();
+  if (clean.isEmpty()) return;
+
+  // Match rclone --stats-one-line format:
+  // "488.281 KiB / 488.281 KiB, 100%, 0 B/s, ETA -"
+  static const QRegularExpression statsRe(
+    QStringLiteral(R"(^([0-9.]+\s*[A-Za-z]+)\s*/\s*([0-9.]+\s*[A-Za-z]+),\s*(\d+)%(?:,\s*([^,]+))?(?:,\s*ETA\s*(.+))?$)")
+  );
+  const auto m = statsRe.match(clean);
+  if (m.hasMatch()) {
+    acc.progressTransferred = m.captured(1).trimmed() + QStringLiteral(" / ") + m.captured(2).trimmed();
+    acc.progressPercent = qBound(0, m.captured(3).toInt(), 100);
+    acc.progressSpeed = m.captured(4).trimmed();
+    const QString eta = m.captured(5).trimmed();
+    acc.progressEta = (eta.isEmpty() || eta == QStringLiteral("-")) ? QString() : (QStringLiteral("ETA ") + eta);
+    return;
+  }
+
+  // Capture current file name from transfer log lines (e.g. "path/file.md: Copied (new)")
+  static const QRegularExpression fileRe(QStringLiteral(R"(^(.+?):\s+(Copied|Updated|Deleted|Moved)\b)"));
+  const auto fm = fileRe.match(clean);
+  if (fm.hasMatch()) {
+    acc.progressFile = fm.captured(1).trimmed();
+  }
+
+  appendAccountLog(acc, clean);
+}
+
+void DriveManager::appendAccountLog(Account &acc, const QString &line) {
+  QString clean = line.trimmed();
+  if (clean.isEmpty()) return;
+  static const QRegularExpression prefixRe(QStringLiteral(R"(^\d{4}/\d{2}/\d{2}\s+\d{2}:\d{2}:\d{2}\s+(INFO|NOTICE|ERROR)\s*:\s*)"));
+  clean.remove(prefixRe);
+  acc.logLines.append(clean);
+  while (acc.logLines.size() > 14) acc.logLines.removeFirst();
+}
+
+void DriveManager::runSystemctl(const QStringList &args) const {
+  const QString bin = QStandardPaths::findExecutable(QStringLiteral("systemctl"));
+  if (bin.isEmpty()) return;
+  QProcess::execute(bin, args);
+}
+
+void DriveManager::syncSystemdUnitsFor(const Account &acc) {
+  QDir().mkpath(systemdUserDir());
+
+  const QString bisyncSvc = QStringLiteral("omagdrive-bisync-%1.service").arg(acc.id);
+  const QString bisyncTimer = QStringLiteral("omagdrive-bisync-%1.timer").arg(acc.id);
+  const QString mountSvc = QStringLiteral("omagdrive-mount-%1.service").arg(acc.id);
+
+  if (acc.mode == QStringLiteral("bisync")) {
+    runSystemctl({QStringLiteral("--user"), QStringLiteral("disable"), QStringLiteral("--now"), mountSvc});
+    QFile::remove(systemdUserDir() + QStringLiteral("/") + mountSvc);
+
+    QStringList execArgs;
+    execArgs << QStringLiteral("/usr/bin/flock -n /tmp/omagdrive-%1.lock").arg(acc.id)
+             << QStringLiteral("/usr/bin/rclone bisync \"%1\" \"%2\" --check-first --verbose --fast-list").arg(acc.remote, acc.localPath);
+    for (const QString &ex : acc.excludes) {
+      QString escaped = ex;
+      escaped.replace(QStringLiteral("\""), QStringLiteral("\\\""));
+      execArgs << QStringLiteral("--exclude \"%1\"").arg(escaped);
+    }
+
+    QFile sf(systemdUserDir() + QStringLiteral("/") + bisyncSvc);
+    if (sf.open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate)) {
+      QTextStream out(&sf);
+      out << "[Unit]\n"
+          << "Description=OmaGDrive Bisync (" << acc.name << ")\n"
+          << "After=network-online.target\n\n"
+          << "[Service]\n"
+          << "Type=oneshot\n"
+          << "ExecStart=" << execArgs.join(' ') << "\n";
+    }
+
+    const QString calendar = (acc.intervalMinutes >= 60)
+                                 ? QStringLiteral("hourly")
+                                 : QStringLiteral("*:0/%1").arg(acc.intervalMinutes);
+    QFile tf(systemdUserDir() + QStringLiteral("/") + bisyncTimer);
+    if (tf.open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate)) {
+      QTextStream out(&tf);
+      out << "[Unit]\n"
+          << "Description=OmaGDrive Bisync Timer (" << acc.name << ")\n\n"
+          << "[Timer]\n"
+          << "OnCalendar=" << calendar << "\n"
+          << "Persistent=true\n\n"
+          << "[Install]\n"
+          << "WantedBy=timers.target\n";
+    }
+
+    runSystemctl({QStringLiteral("--user"), QStringLiteral("daemon-reload")});
+    if (acc.autoEnabled) {
+      runSystemctl({QStringLiteral("--user"), QStringLiteral("enable"), QStringLiteral("--now"), bisyncTimer});
+    } else {
+      runSystemctl({QStringLiteral("--user"), QStringLiteral("disable"), QStringLiteral("--now"), bisyncTimer});
+    }
+  } else {
+    runSystemctl({QStringLiteral("--user"), QStringLiteral("disable"), QStringLiteral("--now"), bisyncTimer});
+    QFile::remove(systemdUserDir() + QStringLiteral("/") + bisyncSvc);
+    QFile::remove(systemdUserDir() + QStringLiteral("/") + bisyncTimer);
+
+    QFile mf(systemdUserDir() + QStringLiteral("/") + mountSvc);
+    if (mf.open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate)) {
+      QTextStream out(&mf);
+      out << "[Unit]\n"
+          << "Description=OmaGDrive Cloud Mount (" << acc.name << ")\n"
+          << "After=network-online.target\n\n"
+          << "[Service]\n"
+          << "Type=simple\n"
+          << "ExecStartPre=/usr/bin/mkdir -p \"" << acc.localPath << "\"\n"
+          << "ExecStart=/usr/bin/rclone mount \"" << acc.remote << "\" \"" << acc.localPath
+          << "\" --vfs-cache-mode full --vfs-cache-max-age 24h --vfs-read-chunk-size 32M --dir-cache-time 5m\n"
+          << "ExecStop=/usr/bin/fusermount3 -u \"" << acc.localPath << "\"\n"
+          << "TimeoutStopSec=30\n"
+          << "Restart=on-failure\n"
+          << "RestartSec=5\n\n"
+          << "[Install]\n"
+          << "WantedBy=default.target\n";
+    }
+
+    runSystemctl({QStringLiteral("--user"), QStringLiteral("daemon-reload")});
+    if (acc.autoEnabled) {
+      runSystemctl({QStringLiteral("--user"), QStringLiteral("enable"), mountSvc});
+    } else {
+      runSystemctl({QStringLiteral("--user"), QStringLiteral("disable"), mountSvc});
+    }
+  }
+}
+
+void DriveManager::removeSystemdUnitsFor(const QString &id) {
+  const QString bisyncSvc = QStringLiteral("omagdrive-bisync-%1.service").arg(id);
+  const QString bisyncTimer = QStringLiteral("omagdrive-bisync-%1.timer").arg(id);
+  const QString mountSvc = QStringLiteral("omagdrive-mount-%1.service").arg(id);
+
+  runSystemctl({QStringLiteral("--user"), QStringLiteral("disable"), QStringLiteral("--now"), bisyncTimer});
+  runSystemctl({QStringLiteral("--user"), QStringLiteral("disable"), QStringLiteral("--now"), mountSvc});
+  QFile::remove(systemdUserDir() + QStringLiteral("/") + bisyncSvc);
+  QFile::remove(systemdUserDir() + QStringLiteral("/") + bisyncTimer);
+  QFile::remove(systemdUserDir() + QStringLiteral("/") + mountSvc);
+  runSystemctl({QStringLiteral("--user"), QStringLiteral("daemon-reload")});
+}
+
+int DriveManager::runCliUninstall(bool force) {
+  QTextStream out(stdout);
+  out << "=== Desinstalación segura de OmaGDrive ===\n";
+
+  // Step 1: Guarantee EVERY account's pending changes are uploaded to Google Drive first!
+  for (const auto &acc : m_accounts) {
+    out << "\n-> Asegurando cuenta '" << acc.name << "' (" << acc.mode << ")...\n";
+    out.flush();
+
+    if (acc.mode == QStringLiteral("mount")) {
+      QStringList stillOpen;
+      if (!closeProcessesGracefully(acc.localPath, &stillOpen)) {
+        out << "   ✗ Hay archivos abiertos en " << acc.localPath << " (" << stillOpen.join(QStringLiteral(", ")) << ").\n";
+        if (!force) {
+          out << "   Desinstalación detenida para evitar pérdida de datos. Cierra esos programas o usa --force.\n";
+          return 1;
+        }
+      }
+      if (isPathMounted(acc.localPath)) {
+        out << "   Subiendo caché VFS pendiente y desmontando unidad...\n";
+        out.flush();
+        if (!flushAndUnmountSync(acc, 25000)) {
+          out << "   ✗ No se pudo desmontar " << acc.localPath << ".\n";
+          if (!force) {
+            out << "   Desinstalación detenida para proteger tus archivos.\n";
+            return 1;
+          }
+        }
+      }
+      out << "   ✓ Cambios subidos y unidad desmontada.\n";
+    } else {
+      out << "   Ejecutando sincronización final hacia Google Drive (" << acc.remote << ")...\n";
+      out.flush();
+      QString syncOut;
+      const int code = runBisyncBlocking(acc, QStringLiteral("bisync"), &syncOut);
+      if (code != 0) {
+        out << "   ✗ La sincronización final falló (código " << code << ").\n";
+        if (!force) {
+          out << "   Desinstalación detenida para no dejar cambios locales sin respaldar en Drive.\n";
+          out << "   Soluciona el error o vuelve a ejecutar con: omagdrive --uninstall --force\n";
+          return 1;
+        }
+      } else {
+        out << "   ✓ Última sincronización completada con éxito.\n";
+      }
+    }
+
+    removeSystemdUnitsFor(acc.id);
+  }
+
+  // Step 2: Clean up any leftover omagdrive-* systemd user units
+  QDir sdDir(systemdUserDir());
+  const QStringList leftoverUnits = sdDir.entryList({QStringLiteral("omagdrive-*")}, QDir::Files);
+  for (const QString &u : leftoverUnits) {
+    runSystemctl({QStringLiteral("--user"), QStringLiteral("disable"), QStringLiteral("--now"), u});
+    sdDir.remove(u);
+  }
+  runSystemctl({QStringLiteral("--user"), QStringLiteral("daemon-reload")});
+
+  // Step 3: Remove installed app files, launcher entry, icons, config & bar plugin
+  const QString home = QDir::homePath();
+  const QStringList filesToRemove = {
+    home + QStringLiteral("/.local/bin/omagdrive"),
+    home + QStringLiteral("/.local/share/applications/omagdrive.desktop"),
+    home + QStringLiteral("/.local/share/icons/hicolor/scalable/apps/omagdrive.svg"),
+    home + QStringLiteral("/.local/share/icons/hicolor/256x256/apps/omagdrive.png")
+  };
+  for (const QString &f : filesToRemove) {
+    if (QFileInfo::exists(f)) {
+      QFile::remove(f);
+      out << "✓ Eliminado: " << f << "\n";
+    }
+  }
+
+  QDir(home + QStringLiteral("/.config/omagdrive")).removeRecursively();
+  out << "✓ Eliminada configuración: ~/.config/omagdrive\n";
+
+  const QString pluginDir = home + QStringLiteral("/.config/omarchy/plugins/dandiaz2210.omagdrive");
+  if (QFileInfo::exists(pluginDir)) {
+    QDir(pluginDir).removeRecursively();
+    out << "✓ Eliminado plugin de barra: " << pluginDir << "\n";
+  }
+
+  out << "\n✓ OmaGDrive desinstalado de forma segura.\n";
+  out << "  Tus carpetas locales (~/OmaGDrive y ~/GDRIVE_SYNC) y tus remotos de rclone se conservaron intactos.\n";
+  return 0;
+}
+
+void DriveManager::loadConfig() {
+  QFile file(configPath());
+  if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) return;
+
+  const QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
+  if (!doc.isObject()) return;
+  const QJsonArray arr = doc.object().value(QStringLiteral("accounts")).toArray();
+
+  m_accounts.clear();
+  for (const QJsonValue &val : arr) {
+    if (!val.isObject()) continue;
+    const QJsonObject o = val.toObject();
+    Account acc;
+    acc.id = o.value(QStringLiteral("id")).toString();
+    acc.name = o.value(QStringLiteral("name")).toString();
+    acc.remote = o.value(QStringLiteral("remote")).toString();
+    acc.localPath = o.value(QStringLiteral("localPath")).toString();
+    acc.mode = o.value(QStringLiteral("mode")).toString(QStringLiteral("bisync"));
+    acc.intervalMinutes = qBound(5, o.value(QStringLiteral("intervalMinutes")).toInt(5), 120);
+    acc.autoEnabled = o.value(QStringLiteral("autoEnabled")).toBool(true);
+    acc.lastStatus = o.value(QStringLiteral("lastStatus")).toString(QStringLiteral("idle"));
+    acc.lastSyncMs = static_cast<qint64>(o.value(QStringLiteral("lastSyncMs")).toDouble(0));
+    acc.lastSummary = o.value(QStringLiteral("lastSummary")).toString(QStringLiteral("Listo"));
+    acc.quotaUsed = o.value(QStringLiteral("quotaUsed")).toDouble(-1);
+    acc.quotaTotal = o.value(QStringLiteral("quotaTotal")).toDouble(-1);
+
+    acc.excludes.clear();
+    for (const QJsonValue &ev : o.value(QStringLiteral("excludes")).toArray()) {
+      const QString s = ev.toString().trimmed();
+      if (!s.isEmpty()) acc.excludes.append(s);
+    }
+    if (!acc.id.isEmpty() && !acc.remote.isEmpty()) {
+      m_accounts.append(acc);
+    }
+  }
+}
+
+void DriveManager::saveConfig() const {
+  QDir().mkpath(QFileInfo(configPath()).absolutePath());
+
+  QJsonArray arr;
+  for (const auto &acc : m_accounts) {
+    QJsonObject o;
+    o.insert(QStringLiteral("id"), acc.id);
+    o.insert(QStringLiteral("name"), acc.name);
+    o.insert(QStringLiteral("remote"), acc.remote);
+    o.insert(QStringLiteral("localPath"), acc.localPath);
+    o.insert(QStringLiteral("mode"), acc.mode);
+    o.insert(QStringLiteral("intervalMinutes"), acc.intervalMinutes);
+    o.insert(QStringLiteral("autoEnabled"), acc.autoEnabled);
+    o.insert(QStringLiteral("lastStatus"), acc.lastStatus);
+    o.insert(QStringLiteral("lastSyncMs"), static_cast<double>(acc.lastSyncMs));
+    o.insert(QStringLiteral("lastSummary"), acc.lastSummary);
+    o.insert(QStringLiteral("quotaUsed"), acc.quotaUsed);
+    o.insert(QStringLiteral("quotaTotal"), acc.quotaTotal);
+    QJsonArray exArr;
+    for (const QString &ex : acc.excludes) exArr.append(ex);
+    o.insert(QStringLiteral("excludes"), exArr);
+    arr.append(o);
+  }
+
+  QJsonObject root;
+  root.insert(QStringLiteral("version"), 1);
+  root.insert(QStringLiteral("rootDir"), m_rootDir);
+  root.insert(QStringLiteral("accounts"), arr);
+
+  QSaveFile out(configPath());
+  if (out.open(QIODevice::WriteOnly | QIODevice::Text)) {
+    out.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
+    out.commit();
+  }
+}
+
+QString DriveManager::formatBytes(double bytes) const {
+  if (bytes < 0) return QStringLiteral("—");
+  const char *units[] = {"B", "KB", "MB", "GB", "TB", "PB"};
+  int idx = 0;
+  while (bytes >= 1024.0 && idx < 5) {
+    bytes /= 1024.0;
+    ++idx;
+  }
+  const int dec = idx >= 3 ? 1 : 0;
+  return QStringLiteral("%1 %2").arg(QString::number(bytes, 'f', dec), QLatin1String(units[idx]));
+}
+
+QString DriveManager::formatRelativeTime(double timestampMs) const {
+  if (timestampMs <= 0) return QStringLiteral("Sin registro");
+  const qint64 now = QDateTime::currentMSecsSinceEpoch();
+  const qint64 diffSec = qMax<qint64>(0, (now - static_cast<qint64>(timestampMs)) / 1000);
+  if (diffSec < 60) return QStringLiteral("hace unos segundos");
+  const qint64 diffMin = diffSec / 60;
+  if (diffMin < 60) return QStringLiteral("hace %1 min").arg(diffMin);
+  const qint64 diffHr = diffMin / 60;
+  if (diffHr < 24) return QStringLiteral("hace %1 h").arg(diffHr);
+  return QDateTime::fromMSecsSinceEpoch(static_cast<qint64>(timestampMs)).toString(QStringLiteral("dd/MM HH:mm"));
+}

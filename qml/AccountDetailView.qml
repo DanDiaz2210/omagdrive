@@ -1,0 +1,1049 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+
+ScrollView {
+  id: root
+  clip: true
+  contentWidth: availableWidth
+
+  property var account: null
+  property bool resyncArmed: false
+  property bool removeArmed: false
+  property bool showExcludes: false
+  property string pendingTargetMode: ""
+  property var detectedOpenApps: []
+
+  function requestModeSwitch(targetMode) {
+    if (!root.account || root.account.busy || root.account.mode === targetMode) return
+    root.pendingTargetMode = targetMode
+    root.detectedOpenApps = Drive.openProcessesForAccount(root.account.id)
+    modeSwitchDialog.open()
+  }
+
+  onAccountChanged: {
+    resyncArmed = false
+    removeArmed = false
+  }
+
+  Timer {
+    id: resyncTimeout
+    interval: 8000
+    onTriggered: root.resyncArmed = false
+  }
+
+  Timer {
+    id: removeTimeout
+    interval: 8000
+    onTriggered: root.removeArmed = false
+  }
+
+  ColumnLayout {
+    visible: root.account !== null
+    width: root.availableWidth - 40
+    anchors.horizontalCenter: parent.horizontalCenter
+    anchors.top: parent.top
+    anchors.topMargin: 20
+    anchors.bottomMargin: 24
+    spacing: 14
+
+    // Account Header + primary actions
+    RowLayout {
+      Layout.fillWidth: true
+      spacing: 12
+
+      ColumnLayout {
+        Layout.fillWidth: true
+        spacing: 3
+
+        RowLayout {
+          spacing: 8
+          Text {
+            text: root.account ? root.account.name : ""
+            color: Theme.foreground
+            font.family: Theme.fontFamily
+            font.pixelSize: 20
+            font.bold: true
+          }
+
+          Rectangle {
+            height: 20
+            width: modeBadgeTxt.implicitWidth + 14
+            radius: 10
+            color: Theme.surface
+            border.width: 1
+            border.color: Theme.border
+
+            Text {
+              id: modeBadgeTxt
+              anchors.centerIn: parent
+              text: root.account && root.account.mode === "mount" ? "Nube" : "Copia local"
+              color: Theme.accent
+              font.family: Theme.fontFamily
+              font.pixelSize: 10
+              font.bold: true
+            }
+          }
+        }
+
+        Text {
+          Layout.fillWidth: true
+          text: root.account ? (root.account.remote + "  ↔  " + root.account.localPath) : ""
+          color: Theme.muted
+          font.family: Theme.monoFamily
+          font.pixelSize: 11
+          elide: Text.ElideMiddle
+        }
+
+        Text {
+          Layout.fillWidth: true
+          text: root.account
+            ? (root.account.lastSummary + (root.account.lastSyncMs > 0 ? (" · " + Drive.formatRelativeTime(root.account.lastSyncMs)) : ""))
+            : ""
+          color: root.account && root.account.lastStatus === "error" ? Theme.red : Theme.muted
+          font.family: Theme.fontFamily
+          font.pixelSize: 12
+          elide: Text.ElideRight
+        }
+      }
+
+      // Action buttons
+      RowLayout {
+        spacing: 8
+
+        Button {
+          visible: root.account && root.account.mode === "bisync"
+          text: root.account && root.account.busy ? "En curso…" : "Sincronizar"
+          enabled: root.account && !root.account.busy
+          font.family: Theme.fontFamily
+          font.pixelSize: 12
+          font.bold: true
+          leftPadding: 14
+          rightPadding: 14
+          topPadding: 8
+          bottomPadding: 8
+          onClicked: Drive.syncAccount(root.account.id, "bisync")
+          background: Rectangle {
+            radius: 7
+            color: parent.enabled ? Theme.accent : Theme.surface
+            opacity: parent.enabled ? (parent.hovered ? 0.9 : 1.0) : 0.5
+          }
+          contentItem: Text {
+            text: parent.text
+            color: Theme.darkMode ? Theme.surfaceDeep : "#ffffff"
+            font: parent.font
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+          }
+        }
+
+        Button {
+          visible: root.account && root.account.mode === "bisync"
+          text: "Simular"
+          enabled: root.account && !root.account.busy
+          font.family: Theme.fontFamily
+          font.pixelSize: 12
+          leftPadding: 12
+          rightPadding: 12
+          topPadding: 8
+          bottomPadding: 8
+          onClicked: Drive.syncAccount(root.account.id, "dry-run")
+          background: Rectangle {
+            radius: 7
+            color: parent.hovered ? Theme.surfaceHover : Theme.surface
+            border.width: 1
+            border.color: Theme.border
+          }
+          contentItem: Text {
+            text: parent.text
+            color: Theme.foreground
+            font: parent.font
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+          }
+        }
+
+        Button {
+          visible: root.account && root.account.mode === "mount"
+          text: root.account && root.account.mounted ? "Desmontar" : "Montar"
+          font.family: Theme.fontFamily
+          font.pixelSize: 12
+          font.bold: true
+          leftPadding: 14
+          rightPadding: 14
+          topPadding: 8
+          bottomPadding: 8
+          onClicked: {
+            if (root.account.mounted) Drive.unmountAccount(root.account.id)
+            else Drive.mountAccount(root.account.id)
+          }
+          background: Rectangle {
+            radius: 7
+            color: root.account && root.account.mounted ? Theme.surface : Theme.accent
+            border.width: root.account && root.account.mounted ? 1 : 0
+            border.color: Theme.border
+          }
+          contentItem: Text {
+            text: parent.text
+            color: root.account && root.account.mounted ? Theme.foreground : (Theme.darkMode ? Theme.surfaceDeep : "#ffffff")
+            font: parent.font
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+          }
+        }
+
+        Button {
+          text: "Abrir carpeta"
+          font.family: Theme.fontFamily
+          font.pixelSize: 12
+          leftPadding: 12
+          rightPadding: 12
+          topPadding: 8
+          bottomPadding: 8
+          onClicked: if (root.account) Drive.openAccountFolder(root.account.id)
+          background: Rectangle {
+            radius: 7
+            color: parent.hovered ? Theme.surfaceHover : Theme.surface
+            border.width: 1
+            border.color: Theme.border
+          }
+          contentItem: Text {
+            text: parent.text
+            color: Theme.foreground
+            font: parent.font
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+          }
+        }
+      }
+    }
+
+    // Live download / sync progress bar card (visible during initial --resync and any active sync)
+    Rectangle {
+      id: syncProgressCard
+      visible: root.account && root.account.busy
+      Layout.fillWidth: true
+      implicitHeight: progCol.implicitHeight + 22
+      radius: 10
+      color: Theme.surface
+      border.width: 1
+      border.color: Theme.accent
+
+      readonly property int pct: root.account ? root.account.progressPercent : -1
+      readonly property int remainingPct: pct >= 0 ? Math.max(0, 100 - pct) : -1
+
+      ColumnLayout {
+        id: progCol
+        anchors.fill: parent
+        anchors.margins: 11
+        spacing: 8
+
+        RowLayout {
+          Layout.fillWidth: true
+          spacing: 8
+
+          Text {
+            Layout.fillWidth: true
+            text: root.account && root.account.busyMode === "resync"
+              ? "Descarga y sincronización inicial"
+              : (root.account && root.account.busyMode === "dry-run"
+                ? "Simulación de cambios (--dry-run)"
+                : (root.account && root.account.busyMode === "switch-to-mount"
+                  ? "Sincronización final antes de pasar a nube"
+                  : "Sincronizando archivos"))
+            color: Theme.foreground
+            font.family: Theme.fontFamily
+            font.pixelSize: 12
+            font.bold: true
+            elide: Text.ElideRight
+          }
+
+          Text {
+            text: syncProgressCard.pct >= 0
+              ? (syncProgressCard.pct + "% completado · " + syncProgressCard.remainingPct + "% restante")
+              : "Analizando archivos…"
+            color: Theme.accent
+            font.family: Theme.monoFamily
+            font.pixelSize: 11
+            font.bold: true
+          }
+        }
+
+        // Progress bar (determinate 0..100% OR indeterminate sliding pulse while scanning)
+        Rectangle {
+          id: progressTrack
+          Layout.fillWidth: true
+          height: 8
+          radius: 4
+          color: Theme.surfaceDeep
+          clip: true
+
+          // Determinate fill
+          Rectangle {
+            visible: syncProgressCard.pct >= 0
+            anchors.left: parent.left
+            anchors.top: parent.top
+            anchors.bottom: parent.bottom
+            radius: 4
+            color: Theme.accent
+            width: Math.max(6, Math.round(parent.width * Math.max(0, Math.min(100, syncProgressCard.pct)) / 100))
+
+            Behavior on width {
+              NumberAnimation { duration: 220; easing.type: Easing.OutQuad }
+            }
+          }
+
+          // Indeterminate pulse while rclone lists & compares directories
+          Rectangle {
+            id: pulseBar
+            visible: syncProgressCard.pct < 0
+            width: Math.round(parent.width * 0.28)
+            anchors.top: parent.top
+            anchors.bottom: parent.bottom
+            radius: 4
+            color: Theme.accent
+            opacity: 0.85
+
+            SequentialAnimation on x {
+              running: pulseBar.visible && root.visible
+              loops: Animation.Infinite
+              NumberAnimation { from: -pulseBar.width; to: progressTrack.width; duration: 1300; easing.type: Easing.InOutQuad }
+            }
+          }
+        }
+
+        // Transfer stats (bytes, speed, ETA) & current file
+        RowLayout {
+          Layout.fillWidth: true
+          spacing: 10
+
+          Text {
+            text: {
+              if (!root.account) return ""
+              var parts = []
+              if (root.account.progressTransferred !== "") parts.push(root.account.progressTransferred)
+              if (root.account.progressSpeed !== "") parts.push(root.account.progressSpeed)
+              if (root.account.progressEta !== "") parts.push(root.account.progressEta)
+              return parts.length > 0 ? parts.join(" · ") : "Comparando cambios entre Google Drive y tu equipo…"
+            }
+            color: Theme.muted
+            font.family: Theme.monoFamily
+            font.pixelSize: 11
+          }
+
+          Text {
+            Layout.fillWidth: true
+            horizontalAlignment: Text.AlignRight
+            visible: root.account && root.account.progressFile !== ""
+            text: root.account ? root.account.progressFile : ""
+            color: Theme.muted
+            font.family: Theme.monoFamily
+            font.pixelSize: 10
+            elide: Text.ElideMiddle
+          }
+        }
+      }
+    }
+
+    // 2-step --resync recovery banner (only visible on bisync error)
+    Rectangle {
+      visible: root.account && root.account.mode === "bisync" && root.account.lastStatus === "error" && !root.account.busy
+      Layout.fillWidth: true
+      implicitHeight: resyncRow.implicitHeight + 18
+      radius: 8
+      color: Qt.rgba(Theme.red.r, Theme.red.g, Theme.red.b, 0.12)
+      border.width: 1
+      border.color: Theme.red
+
+      RowLayout {
+        id: resyncRow
+        anchors.fill: parent
+        anchors.margins: 9
+        spacing: 10
+
+        Text {
+          Layout.fillWidth: true
+          text: root.resyncArmed
+            ? "¿Confirmas ejecutar --resync? Reconstruirá el estado base entre Drive y tu carpeta."
+            : "La última sincronización falló. Si bisync perdió el estado, puedes recuperarlo con --resync."
+          color: Theme.foreground
+          font.family: Theme.fontFamily
+          font.pixelSize: 11
+          wrapMode: Text.WordWrap
+        }
+
+        Button {
+          visible: !root.resyncArmed
+          text: "Recuperar (--resync)"
+          font.family: Theme.fontFamily
+          font.pixelSize: 11
+          onClicked: {
+            root.resyncArmed = true
+            resyncTimeout.restart()
+          }
+          background: Rectangle {
+            radius: 6
+            color: Theme.surfaceDeep
+            border.width: 1
+            border.color: Theme.red
+          }
+          contentItem: Text {
+            text: parent.text
+            color: Theme.red
+            font: parent.font
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+          }
+        }
+
+        Button {
+          visible: root.resyncArmed
+          text: "Confirmar"
+          font.family: Theme.fontFamily
+          font.pixelSize: 11
+          font.bold: true
+          onClicked: {
+            root.resyncArmed = false
+            resyncTimeout.stop()
+            Drive.syncAccount(root.account.id, "resync")
+          }
+          background: Rectangle {
+            radius: 6
+            color: Theme.red
+          }
+          contentItem: Text {
+            text: parent.text
+            color: "#ffffff"
+            font: parent.font
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+          }
+        }
+
+        Button {
+          visible: root.resyncArmed
+          text: "Cancelar"
+          font.family: Theme.fontFamily
+          font.pixelSize: 11
+          onClicked: {
+            root.resyncArmed = false
+            resyncTimeout.stop()
+          }
+          background: Rectangle {
+            radius: 6
+            color: Theme.surfaceDeep
+            border.width: 1
+            border.color: Theme.border
+          }
+          contentItem: Text {
+            text: parent.text
+            color: Theme.foreground
+            font: parent.font
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+          }
+        }
+      }
+    }
+
+    // Storage quota card
+    Rectangle {
+      Layout.fillWidth: true
+      implicitHeight: quotaCol.implicitHeight + 22
+      radius: 10
+      color: Theme.surface
+      border.width: 1
+      border.color: Theme.border
+
+      ColumnLayout {
+        id: quotaCol
+        anchors.fill: parent
+        anchors.margins: 11
+        spacing: 6
+
+        RowLayout {
+          Layout.fillWidth: true
+
+          Text {
+            text: "Almacenamiento de Google Drive"
+            color: Theme.foreground
+            font.family: Theme.fontFamily
+            font.pixelSize: 12
+            font.bold: true
+            Layout.fillWidth: true
+          }
+
+          Text {
+            text: root.account && root.account.quotaTotal > 0
+              ? (Drive.formatBytes(root.account.quotaUsed) + " / " + Drive.formatBytes(root.account.quotaTotal))
+              : "Consultando…"
+            color: Theme.muted
+            font.family: Theme.monoFamily
+            font.pixelSize: 11
+          }
+
+          Text {
+            text: "󰑐"
+            color: quotaRefMouse.containsMouse ? Theme.accent : Theme.muted
+            font.family: Theme.monoFamily
+            font.pixelSize: 13
+            MouseArea {
+              id: quotaRefMouse
+              anchors.fill: parent
+              hoverEnabled: true
+              cursorShape: Qt.PointingHandCursor
+              onClicked: if (root.account) Drive.refreshQuota(root.account.id)
+            }
+          }
+        }
+
+        Rectangle {
+          Layout.fillWidth: true
+          height: 5
+          radius: 2.5
+          color: Theme.surfaceDeep
+
+          Rectangle {
+            readonly property real ratio: root.account && root.account.quotaTotal > 0
+              ? Math.max(0, Math.min(1, root.account.quotaUsed / root.account.quotaTotal))
+              : 0
+            anchors.left: parent.left
+            anchors.top: parent.top
+            anchors.bottom: parent.bottom
+            radius: 2.5
+            color: ratio > 0.9 ? Theme.red : Theme.accent
+            width: root.account && root.account.quotaUsed > 0 ? Math.max(6, Math.round(parent.width * ratio)) : 0
+          }
+        }
+      }
+    }
+
+    // Mode & automation card
+    Rectangle {
+      Layout.fillWidth: true
+      implicitHeight: settingsCol.implicitHeight + 24
+      radius: 10
+      color: Theme.surface
+      border.width: 1
+      border.color: Theme.border
+
+      ColumnLayout {
+        id: settingsCol
+        anchors.fill: parent
+        anchors.margins: 12
+        spacing: 12
+
+        RowLayout {
+          Layout.fillWidth: true
+          spacing: 10
+
+          Text {
+            text: "Modo de operación"
+            color: Theme.foreground
+            font.family: Theme.fontFamily
+            font.pixelSize: 12
+            font.bold: true
+            Layout.fillWidth: true
+          }
+
+          RowLayout {
+            spacing: 6
+
+            Rectangle {
+              height: 28
+              width: 126
+              radius: 6
+              readonly property bool active: root.account && root.account.mode === "bisync"
+              color: active ? Theme.surfaceHover : Theme.surfaceDeep
+              border.width: 1
+              border.color: active ? Theme.accent : Theme.border
+
+              Text {
+                anchors.centerIn: parent
+                text: "Copia local (Bisync)"
+                color: parent.active ? Theme.accent : Theme.foreground
+                font.family: Theme.fontFamily
+                font.pixelSize: 11
+                font.bold: parent.active
+              }
+
+              MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.requestModeSwitch("bisync")
+              }
+            }
+
+            Rectangle {
+              height: 28
+              width: 126
+              radius: 6
+              readonly property bool active: root.account && root.account.mode === "mount"
+              color: active ? Theme.surfaceHover : Theme.surfaceDeep
+              border.width: 1
+              border.color: active ? Theme.accent : Theme.border
+
+              Text {
+                anchors.centerIn: parent
+                text: "En la nube (Mount)"
+                color: parent.active ? Theme.accent : Theme.foreground
+                font.family: Theme.fontFamily
+                font.pixelSize: 11
+                font.bold: parent.active
+              }
+
+              MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.requestModeSwitch("mount")
+              }
+            }
+          }
+        }
+
+        // Cloud mode performance notice
+        Rectangle {
+          visible: root.account && root.account.mode === "mount"
+          Layout.fillWidth: true
+          implicitHeight: cloudWarnRow.implicitHeight + 14
+          radius: 7
+          color: Qt.rgba(Theme.yellow.r, Theme.yellow.g, Theme.yellow.b, 0.12)
+          border.width: 1
+          border.color: Theme.yellow
+
+          RowLayout {
+            id: cloudWarnRow
+            anchors.fill: parent
+            anchors.margins: 7
+            spacing: 8
+
+            Text {
+              text: "󰀪"
+              color: Theme.yellow
+              font.family: Theme.monoFamily
+              font.pixelSize: 14
+              Layout.alignment: Qt.AlignTop
+            }
+            Text {
+              Layout.fillWidth: true
+              text: "Modo nube activo: los archivos se descargan al abrirlos. Evita abrir bóvedas de Obsidian o carpetas con muchos archivos pequeños desde aquí si buscas fluidez instantánea; para eso usa Copia local (Bisync)."
+              color: Theme.foreground
+              font.family: Theme.fontFamily
+              font.pixelSize: 11
+              wrapMode: Text.WordWrap
+            }
+          }
+        }
+
+        // Schedule row (bisync)
+        RowLayout {
+          visible: root.account && root.account.mode === "bisync"
+          Layout.fillWidth: true
+          spacing: 8
+
+          Text {
+            text: "Sincronización automática"
+            color: Theme.foreground
+            font.family: Theme.fontFamily
+            font.pixelSize: 12
+            Layout.fillWidth: true
+          }
+
+          Repeater {
+            model: [
+              { label: "Manual", auto: false, mins: 5 },
+              { label: "5m", auto: true, mins: 5 },
+              { label: "15m", auto: true, mins: 15 },
+              { label: "30m", auto: true, mins: 30 },
+              { label: "60m", auto: true, mins: 60 }
+            ]
+
+            Rectangle {
+              required property var modelData
+              readonly property bool active: root.account
+                && ((!modelData.auto && !root.account.autoEnabled)
+                    || (modelData.auto && root.account.autoEnabled && root.account.intervalMinutes === modelData.mins))
+
+              height: 26
+              width: scTxt.implicitWidth + 16
+              radius: 6
+              color: active ? Theme.surfaceHover : Theme.surfaceDeep
+              border.width: 1
+              border.color: active ? Theme.accent : Theme.border
+
+              Text {
+                id: scTxt
+                anchors.centerIn: parent
+                text: modelData.label
+                color: active ? Theme.accent : Theme.foreground
+                font.family: Theme.fontFamily
+                font.pixelSize: 11
+                font.bold: active
+              }
+
+              MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: if (root.account) Drive.updateAccountSchedule(root.account.id, modelData.auto, modelData.mins)
+              }
+            }
+          }
+        }
+
+        // Auto-mount row (mount mode)
+        RowLayout {
+          visible: root.account && root.account.mode === "mount"
+          Layout.fillWidth: true
+
+          Text {
+            text: "Montar automáticamente al iniciar sesión"
+            color: Theme.foreground
+            font.family: Theme.fontFamily
+            font.pixelSize: 12
+            Layout.fillWidth: true
+          }
+
+          Switch {
+            checked: root.account ? root.account.autoEnabled : false
+            onToggled: if (root.account) Drive.updateAccountSchedule(root.account.id, checked, root.account.intervalMinutes)
+          }
+        }
+
+        // Optional excludes toggle (bisync)
+        ColumnLayout {
+          visible: root.account && root.account.mode === "bisync"
+          Layout.fillWidth: true
+          spacing: 6
+
+          Text {
+            text: (root.showExcludes ? "▾ " : "▸ ") + "Patrones excluidos (.git, node_modules, etc.)"
+            color: Theme.muted
+            font.family: Theme.fontFamily
+            font.pixelSize: 11
+            MouseArea {
+              anchors.fill: parent
+              cursorShape: Qt.PointingHandCursor
+              onClicked: root.showExcludes = !root.showExcludes
+            }
+          }
+
+          ColumnLayout {
+            visible: root.showExcludes
+            Layout.fillWidth: true
+            spacing: 6
+
+            TextArea {
+              id: excludesArea
+              Layout.fillWidth: true
+              Layout.preferredHeight: 68
+              text: root.account ? root.account.excludesText : ""
+              color: Theme.foreground
+              font.family: Theme.monoFamily
+              font.pixelSize: 11
+              background: Rectangle {
+                radius: 6
+                color: Theme.surfaceDeep
+                border.width: 1
+                border.color: excludesArea.activeFocus ? Theme.accent : Theme.border
+              }
+            }
+
+            Button {
+              text: "Guardar exclusiones"
+              font.family: Theme.fontFamily
+              font.pixelSize: 11
+              onClicked: if (root.account) Drive.updateAccountExcludes(root.account.id, excludesArea.text)
+              background: Rectangle {
+                radius: 6
+                color: parent.hovered ? Theme.surfaceHover : Theme.surfaceDeep
+                border.width: 1
+                border.color: Theme.border
+              }
+              contentItem: Text {
+                text: parent.text
+                color: Theme.foreground
+                font: parent.font
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // Live activity log card
+    Rectangle {
+      Layout.fillWidth: true
+      implicitHeight: Math.max(96, logCol.implicitHeight + 22)
+      radius: 10
+      color: Theme.surfaceDeep
+      border.width: 1
+      border.color: Theme.border
+
+      ColumnLayout {
+        id: logCol
+        anchors.fill: parent
+        anchors.margins: 11
+        spacing: 4
+
+        Text {
+          text: "REGISTRO DE ACTIVIDAD"
+          color: Theme.muted
+          font.family: Theme.fontFamily
+          font.pixelSize: 10
+          font.bold: true
+          font.letterSpacing: 1.0
+        }
+
+        Text {
+          visible: !root.account || root.account.logLines.length === 0
+          text: "Sin actividad reciente en esta sesión."
+          color: Theme.muted
+          font.family: Theme.monoFamily
+          font.pixelSize: 11
+        }
+
+        Repeater {
+          model: root.account ? root.account.logLines : []
+
+          Text {
+            required property string modelData
+            Layout.fillWidth: true
+            text: modelData
+            color: Theme.foreground
+            font.family: Theme.monoFamily
+            font.pixelSize: 11
+            elide: Text.ElideRight
+          }
+        }
+      }
+    }
+
+    // Subtle remove account row
+    RowLayout {
+      Layout.fillWidth: true
+
+      Item { Layout.fillWidth: true }
+
+      Button {
+        visible: !root.removeArmed
+        text: "Desvincular cuenta"
+        font.family: Theme.fontFamily
+        font.pixelSize: 11
+        onClicked: {
+          root.removeArmed = true
+          removeTimeout.restart()
+        }
+        background: Rectangle {
+          radius: 6
+          color: parent.hovered ? Theme.surface : "transparent"
+          border.width: 1
+          border.color: Theme.border
+        }
+        contentItem: Text {
+          text: parent.text
+          color: Theme.muted
+          font: parent.font
+          horizontalAlignment: Text.AlignHCenter
+          verticalAlignment: Text.AlignVCenter
+        }
+      }
+
+      RowLayout {
+        visible: root.removeArmed
+        spacing: 6
+
+        Text {
+          text: "¿Desvincular de OmaGDrive? (conserva tus archivos locales)"
+          color: Theme.red
+          font.family: Theme.fontFamily
+          font.pixelSize: 11
+        }
+
+        Button {
+          text: "Sí, desvincular"
+          font.family: Theme.fontFamily
+          font.pixelSize: 11
+          onClicked: {
+            root.removeArmed = false
+            removeTimeout.stop()
+            Drive.removeAccount(root.account.id, false)
+          }
+          background: Rectangle {
+            radius: 6
+            color: Theme.red
+          }
+          contentItem: Text {
+            text: parent.text
+            color: "#ffffff"
+            font: parent.font
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+          }
+        }
+
+        Button {
+          text: "Cancelar"
+          font.family: Theme.fontFamily
+          font.pixelSize: 11
+          onClicked: {
+            root.removeArmed = false
+            removeTimeout.stop()
+          }
+          background: Rectangle {
+            radius: 6
+            color: Theme.surface
+            border.width: 1
+            border.color: Theme.border
+          }
+          contentItem: Text {
+            text: parent.text
+            color: Theme.foreground
+            font: parent.font
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+          }
+        }
+      }
+    }
+  }
+
+  // Safe mode-switch confirmation dialog
+  Dialog {
+    id: modeSwitchDialog
+    modal: true
+    anchors.centerIn: Overlay.overlay
+    width: 470
+    padding: 18
+
+    background: Rectangle {
+      radius: 12
+      color: Theme.background
+      border.width: 1
+      border.color: Theme.border
+    }
+
+    contentItem: ColumnLayout {
+      spacing: 12
+
+      Text {
+        Layout.fillWidth: true
+        text: root.pendingTargetMode === "bisync"
+          ? "Cambiar a Copia local (Bisync)"
+          : "Cambiar a Modo nube (Bajo demanda)"
+        color: Theme.foreground
+        font.family: Theme.fontFamily
+        font.pixelSize: 15
+        font.bold: true
+      }
+
+      Text {
+        Layout.fillWidth: true
+        text: root.pendingTargetMode === "bisync"
+          ? "Para proteger tus datos, OmaGDrive ejecutará estos pasos en orden:\n\n"
+            + "1. Cerrar archivos abiertos en la unidad montada.\n"
+            + "2. Subir cualquier cambio pendiente de caché hacia Google Drive y desmontar.\n"
+            + "3. Iniciar la sincronización inicial (--resync) para descargar tu copia local."
+          : "Para proteger tus datos, OmaGDrive ejecutará estos pasos en orden:\n\n"
+            + "1. Cerrar archivos abiertos en la carpeta local.\n"
+            + "2. Ejecutar una sincronización final hacia Google Drive (si falla, se cancela todo y nada se borra).\n"
+            + "3. Liberar la copia local ya respaldada y montar la unidad bajo demanda."
+        color: Theme.muted
+        font.family: Theme.fontFamily
+        font.pixelSize: 12
+        wrapMode: Text.WordWrap
+      }
+
+      Rectangle {
+        visible: root.detectedOpenApps.length > 0
+        Layout.fillWidth: true
+        implicitHeight: openAppsTxt.implicitHeight + 14
+        radius: 6
+        color: Qt.rgba(Theme.orange.r, Theme.orange.g, Theme.orange.b, 0.14)
+        border.width: 1
+        border.color: Theme.orange
+
+        Text {
+          id: openAppsTxt
+          anchors.fill: parent
+          anchors.margins: 7
+          text: "Procesos con archivos abiertos detectados: " + root.detectedOpenApps.join(", ") + ". Se les enviará señal de cierre seguro antes de continuar."
+          color: Theme.foreground
+          font.family: Theme.fontFamily
+          font.pixelSize: 11
+          wrapMode: Text.WordWrap
+        }
+      }
+
+      Rectangle {
+        visible: root.pendingTargetMode === "mount"
+        Layout.fillWidth: true
+        implicitHeight: mWarnTxt.implicitHeight + 14
+        radius: 6
+        color: Qt.rgba(Theme.yellow.r, Theme.yellow.g, Theme.yellow.b, 0.12)
+        border.width: 1
+        border.color: Theme.yellow
+
+        Text {
+          id: mWarnTxt
+          anchors.fill: parent
+          anchors.margins: 7
+          text: "Recuerda: el modo nube descarga archivos bajo demanda y puede sentirse lento con bóvedas de Obsidian o carpetas con muchos archivos pequeños."
+          color: Theme.foreground
+          font.family: Theme.fontFamily
+          font.pixelSize: 11
+          wrapMode: Text.WordWrap
+        }
+      }
+
+      RowLayout {
+        Layout.fillWidth: true
+        Item { Layout.fillWidth: true }
+
+        Button {
+          text: "Cancelar"
+          font.family: Theme.fontFamily
+          font.pixelSize: 12
+          onClicked: modeSwitchDialog.close()
+          background: Rectangle {
+            radius: 6
+            color: Theme.surface
+            border.width: 1
+            border.color: Theme.border
+          }
+          contentItem: Text {
+            text: parent.text
+            color: Theme.foreground
+            font: parent.font
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+          }
+        }
+
+        Button {
+          text: "Continuar con seguridad"
+          font.family: Theme.fontFamily
+          font.pixelSize: 12
+          font.bold: true
+          onClicked: {
+            var target = root.pendingTargetMode
+            modeSwitchDialog.close()
+            if (root.account) Drive.switchAccountModeSafe(root.account.id, target, true)
+          }
+          background: Rectangle {
+            radius: 6
+            color: Theme.accent
+          }
+          contentItem: Text {
+            text: parent.text
+            color: Theme.darkMode ? Theme.surfaceDeep : "#ffffff"
+            font: parent.font
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+          }
+        }
+      }
+    }
+  }
+}

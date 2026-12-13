@@ -1,0 +1,630 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+
+ScrollView {
+  id: root
+  clip: true
+  contentWidth: availableWidth
+
+  property string selectedRemote: Drive.existingRemotes.length > 0 ? Drive.existingRemotes[0] : ""
+  property string newRemoteName: "gdrive"
+  property string accountName: "Personal"
+  property string selectedMode: "bisync" // "bisync" | "mount"
+  property int selectedInterval: 5
+  property bool autoSyncEnabled: true
+  property bool useCustomPath: false
+  property string customPath: ""
+  property string errorMessage: ""
+
+  Connections {
+    target: Drive
+    function onEnvironmentChanged() {
+      if (root.selectedRemote === "" && Drive.existingRemotes.length > 0) {
+        root.selectedRemote = Drive.existingRemotes[0]
+      }
+    }
+    function onOauthFinished(ok, remoteName, message) {
+      if (ok) {
+        root.selectedRemote = remoteName
+        root.errorMessage = ""
+      } else {
+        root.errorMessage = message
+      }
+    }
+  }
+
+  ColumnLayout {
+    width: Math.min(640, root.availableWidth - 48)
+    anchors.horizontalCenter: parent.horizontalCenter
+    anchors.top: parent.top
+    anchors.topMargin: 28
+    anchors.bottomMargin: 28
+    spacing: 16
+
+    // Header
+    ColumnLayout {
+      Layout.fillWidth: true
+      spacing: 4
+
+      RowLayout {
+        spacing: 12
+        LogoMark {
+          width: 32
+          height: 32
+        }
+        Text {
+          text: "Bienvenido a OmaGDrive"
+          color: Theme.foreground
+          font.family: Theme.fontFamily
+          font.pixelSize: 22
+          font.bold: true
+        }
+      }
+
+      Text {
+        Layout.fillWidth: true
+        text: "Configura tu primera cuenta de Google Drive dentro de ~/OmaGDrive. Después podrás agregar más cuentas cuando quieras."
+        color: Theme.muted
+        font.family: Theme.fontFamily
+        font.pixelSize: 13
+        wrapMode: Text.WordWrap
+      }
+    }
+
+    // Step 1: Dependencies card
+    Rectangle {
+      Layout.fillWidth: true
+      implicitHeight: depsCol.implicitHeight + 24
+      radius: 10
+      color: Theme.surface
+      border.width: 1
+      border.color: Theme.border
+
+      ColumnLayout {
+        id: depsCol
+        anchors.fill: parent
+        anchors.margins: 12
+        spacing: 8
+
+        RowLayout {
+          Layout.fillWidth: true
+          Text {
+            text: "1. Dependencias del sistema"
+            color: Theme.foreground
+            font.family: Theme.fontFamily
+            font.pixelSize: 13
+            font.bold: true
+            Layout.fillWidth: true
+          }
+
+          Button {
+            text: "Reverificar"
+            font.family: Theme.fontFamily
+            font.pixelSize: 11
+            onClicked: Drive.refreshEnvironment()
+            background: Rectangle {
+              radius: 6
+              color: parent.hovered ? Theme.surfaceHover : Theme.surfaceDeep
+              border.width: 1
+              border.color: Theme.border
+            }
+            contentItem: Text {
+              text: parent.text
+              color: Theme.foreground
+              font: parent.font
+              horizontalAlignment: Text.AlignHCenter
+              verticalAlignment: Text.AlignVCenter
+            }
+          }
+        }
+
+        RowLayout {
+          spacing: 16
+
+          Text {
+            text: (Drive.hasRclone ? "✓ " : "✗ ") + "rclone" + (Drive.rcloneVersion !== "" ? (" (" + Drive.rcloneVersion + ")") : "")
+            color: Drive.hasRclone ? Theme.green : Theme.red
+            font.family: Theme.monoFamily
+            font.pixelSize: 12
+          }
+
+          Text {
+            text: (Drive.hasFuse3 ? "✓ " : "○ ") + "fuse3 (solo modo nube)"
+            color: Drive.hasFuse3 ? Theme.green : Theme.muted
+            font.family: Theme.monoFamily
+            font.pixelSize: 12
+          }
+        }
+
+        Button {
+          visible: !Drive.hasRclone || (root.selectedMode === "mount" && !Drive.hasFuse3)
+          text: "Instalar dependencias faltantes (pacman)"
+          font.family: Theme.fontFamily
+          font.pixelSize: 12
+          onClicked: Drive.installDependencies()
+          background: Rectangle {
+            radius: 6
+            color: parent.hovered ? Theme.surfaceHover : Theme.surfaceDeep
+            border.width: 1
+            border.color: Theme.accent
+          }
+          contentItem: Text {
+            text: parent.text
+            color: Theme.accent
+            font: parent.font
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+          }
+        }
+      }
+    }
+
+    // Step 2: Connect Google Drive account
+    Rectangle {
+      Layout.fillWidth: true
+      implicitHeight: connCol.implicitHeight + 24
+      radius: 10
+      color: Theme.surface
+      border.width: 1
+      border.color: Theme.border
+
+      ColumnLayout {
+        id: connCol
+        anchors.fill: parent
+        anchors.margins: 12
+        spacing: 10
+
+        Text {
+          text: "2. Conecta tu cuenta de Google Drive"
+          color: Theme.foreground
+          font.family: Theme.fontFamily
+          font.pixelSize: 13
+          font.bold: true
+        }
+
+        // Existing remotes selector (if user already has rclone configured)
+        ColumnLayout {
+          Layout.fillWidth: true
+          visible: Drive.existingRemotes.length > 0
+          spacing: 6
+
+          Text {
+            text: "Remotos detectados en rclone (puedes usar uno existente):"
+            color: Theme.muted
+            font.family: Theme.fontFamily
+            font.pixelSize: 11
+          }
+
+          Flow {
+            Layout.fillWidth: true
+            spacing: 6
+
+            Repeater {
+              model: Drive.existingRemotes
+
+              Rectangle {
+                required property string modelData
+                readonly property bool chosen: root.selectedRemote === modelData
+                height: 28
+                width: remTxt.implicitWidth + 20
+                radius: 6
+                color: chosen ? Theme.surfaceHover : Theme.surfaceDeep
+                border.width: 1
+                border.color: chosen ? Theme.accent : Theme.border
+
+                Text {
+                  id: remTxt
+                  anchors.centerIn: parent
+                  text: modelData
+                  color: chosen ? Theme.accent : Theme.foreground
+                  font.family: Theme.monoFamily
+                  font.pixelSize: 12
+                  font.bold: chosen
+                }
+
+                MouseArea {
+                  anchors.fill: parent
+                  cursorShape: Qt.PointingHandCursor
+                  onClicked: root.selectedRemote = modelData
+                }
+              }
+            }
+          }
+        }
+
+        // Connect new Google account via browser OAuth
+        RowLayout {
+          Layout.fillWidth: true
+          spacing: 8
+
+          TextField {
+            id: newRemoteField
+            Layout.preferredWidth: 160
+            text: root.newRemoteName
+            placeholderText: "Nombre remoto (ej. gdrive)"
+            onTextChanged: root.newRemoteName = text
+            color: Theme.foreground
+            font.family: Theme.monoFamily
+            font.pixelSize: 12
+            background: Rectangle {
+              radius: 6
+              color: Theme.surfaceDeep
+              border.width: 1
+              border.color: newRemoteField.activeFocus ? Theme.accent : Theme.border
+            }
+          }
+
+          Button {
+            text: Drive.oauthRunning ? "Esperando navegador…" : "Conectar cuenta en el navegador"
+            enabled: Drive.hasRclone && !Drive.oauthRunning
+            font.family: Theme.fontFamily
+            font.pixelSize: 12
+            onClicked: Drive.startOAuthConnect(root.newRemoteName)
+            background: Rectangle {
+              radius: 6
+              color: parent.hovered ? Theme.surfaceHover : Theme.surfaceDeep
+              border.width: 1
+              border.color: Theme.accent
+            }
+            contentItem: Text {
+              text: parent.text
+              color: Theme.accent
+              font: parent.font
+              horizontalAlignment: Text.AlignHCenter
+              verticalAlignment: Text.AlignVCenter
+            }
+          }
+
+          Button {
+            visible: Drive.oauthRunning
+            text: "Cancelar"
+            font.family: Theme.fontFamily
+            font.pixelSize: 11
+            onClicked: Drive.cancelOAuth()
+            background: Rectangle {
+              radius: 6
+              color: Theme.surfaceDeep
+              border.width: 1
+              border.color: Theme.border
+            }
+            contentItem: Text {
+              text: parent.text
+              color: Theme.muted
+              font: parent.font
+              horizontalAlignment: Text.AlignHCenter
+              verticalAlignment: Text.AlignVCenter
+            }
+          }
+        }
+
+        Text {
+          visible: Drive.oauthStatus !== ""
+          Layout.fillWidth: true
+          text: Drive.oauthStatus
+          color: Theme.accent
+          font.family: Theme.fontFamily
+          font.pixelSize: 11
+          wrapMode: Text.WordWrap
+        }
+
+        // Account label & destination folder
+        RowLayout {
+          Layout.fillWidth: true
+          spacing: 10
+
+          ColumnLayout {
+            Layout.preferredWidth: 200
+            spacing: 4
+            Text {
+              text: "Nombre de esta cuenta"
+              color: Theme.muted
+              font.family: Theme.fontFamily
+              font.pixelSize: 11
+            }
+            TextField {
+              id: accNameField
+              Layout.fillWidth: true
+              text: root.accountName
+              placeholderText: "Personal"
+              onTextChanged: root.accountName = text
+              color: Theme.foreground
+              font.family: Theme.fontFamily
+              font.pixelSize: 12
+              background: Rectangle {
+                radius: 6
+                color: Theme.surfaceDeep
+                border.width: 1
+                border.color: accNameField.activeFocus ? Theme.accent : Theme.border
+              }
+            }
+          }
+
+          ColumnLayout {
+            Layout.fillWidth: true
+            spacing: 4
+            Text {
+              text: "Carpeta en tu equipo"
+              color: Theme.muted
+              font.family: Theme.fontFamily
+              font.pixelSize: 11
+            }
+            TextField {
+              id: folderField
+              Layout.fillWidth: true
+              text: root.useCustomPath ? root.customPath : Drive.suggestedLocalPath(root.accountName)
+              onTextEdited: {
+                root.useCustomPath = true
+                root.customPath = text
+              }
+              color: Theme.foreground
+              font.family: Theme.monoFamily
+              font.pixelSize: 12
+              background: Rectangle {
+                radius: 6
+                color: Theme.surfaceDeep
+                border.width: 1
+                border.color: folderField.activeFocus ? Theme.accent : Theme.border
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // Step 3: Mode selection + Obsidian/small-files warning
+    Rectangle {
+      Layout.fillWidth: true
+      implicitHeight: modeCol.implicitHeight + 24
+      radius: 10
+      color: Theme.surface
+      border.width: 1
+      border.color: Theme.border
+
+      ColumnLayout {
+        id: modeCol
+        anchors.fill: parent
+        anchors.margins: 12
+        spacing: 10
+
+        Text {
+          text: "3. ¿Cómo quieres usar tus archivos?"
+          color: Theme.foreground
+          font.family: Theme.fontFamily
+          font.pixelSize: 13
+          font.bold: true
+        }
+
+        RowLayout {
+          Layout.fillWidth: true
+          spacing: 10
+
+          // Option A: Local Bisync
+          Rectangle {
+            Layout.fillWidth: true
+            implicitHeight: optACol.implicitHeight + 20
+            radius: 8
+            color: root.selectedMode === "bisync" ? Theme.surfaceHover : Theme.surfaceDeep
+            border.width: 1.5
+            border.color: root.selectedMode === "bisync" ? Theme.accent : Theme.border
+
+            ColumnLayout {
+              id: optACol
+              anchors.fill: parent
+              anchors.margins: 10
+              spacing: 4
+
+              Text {
+                text: "Copia local (Bisync) · Recomendado"
+                color: Theme.foreground
+                font.family: Theme.fontFamily
+                font.pixelSize: 12
+                font.bold: true
+              }
+              Text {
+                Layout.fillWidth: true
+                text: "Guarda copia local rápida y sincroniza en ambos sentidos. Ideal para Obsidian, trabajo offline y acceso instantáneo."
+                color: Theme.muted
+                font.family: Theme.fontFamily
+                font.pixelSize: 11
+                wrapMode: Text.WordWrap
+              }
+            }
+
+            MouseArea {
+              anchors.fill: parent
+              cursorShape: Qt.PointingHandCursor
+              onClicked: root.selectedMode = "bisync"
+            }
+          }
+
+          // Option B: Cloud Mount
+          Rectangle {
+            Layout.fillWidth: true
+            implicitHeight: optBCol.implicitHeight + 20
+            radius: 8
+            color: root.selectedMode === "mount" ? Theme.surfaceHover : Theme.surfaceDeep
+            border.width: 1.5
+            border.color: root.selectedMode === "mount" ? Theme.accent : Theme.border
+
+            ColumnLayout {
+              id: optBCol
+              anchors.fill: parent
+              anchors.margins: 10
+              spacing: 4
+
+              Text {
+                text: "En la nube (Bajo demanda)"
+                color: Theme.foreground
+                font.family: Theme.fontFamily
+                font.pixelSize: 12
+                font.bold: true
+              }
+              Text {
+                Layout.fillWidth: true
+                text: "Monta Drive dentro de ~/OmaGDrive y descarga cada archivo al dar doble clic. Ahorra espacio local."
+                color: Theme.muted
+                font.family: Theme.fontFamily
+                font.pixelSize: 11
+                wrapMode: Text.WordWrap
+              }
+            }
+
+            MouseArea {
+              anchors.fill: parent
+              cursorShape: Qt.PointingHandCursor
+              onClicked: root.selectedMode = "mount"
+            }
+          }
+        }
+
+        // Clear performance warning when Cloud Mount is selected
+        Rectangle {
+          visible: root.selectedMode === "mount"
+          Layout.fillWidth: true
+          implicitHeight: warnRow.implicitHeight + 16
+          radius: 8
+          color: Qt.rgba(Theme.yellow.r, Theme.yellow.g, Theme.yellow.b, 0.12)
+          border.width: 1
+          border.color: Theme.yellow
+
+          RowLayout {
+            id: warnRow
+            anchors.fill: parent
+            anchors.margins: 8
+            spacing: 8
+
+            Text {
+              text: "󰀪"
+              color: Theme.yellow
+              font.family: Theme.monoFamily
+              font.pixelSize: 16
+              Layout.alignment: Qt.AlignTop
+            }
+            Text {
+              Layout.fillWidth: true
+              text: "Aviso: en modo nube cada archivo se descarga al abrirlo. Esto puede sentirse lento si usas carpetas con muchos archivos pequeños o lectura frecuente (como bóvedas de Obsidian o repositorios de código). Para ese uso te recomendamos Copia local (Bisync)."
+              color: Theme.foreground
+              font.family: Theme.fontFamily
+              font.pixelSize: 11
+              wrapMode: Text.WordWrap
+            }
+          }
+        }
+
+        // Frequency selector (for bisync mode)
+        RowLayout {
+          visible: root.selectedMode === "bisync"
+          Layout.fillWidth: true
+          spacing: 8
+
+          Text {
+            text: "Frecuencia:"
+            color: Theme.muted
+            font.family: Theme.fontFamily
+            font.pixelSize: 12
+          }
+
+          Repeater {
+            model: [
+              { label: "Manual", auto: false, mins: 5 },
+              { label: "5 min", auto: true, mins: 5 },
+              { label: "15 min", auto: true, mins: 15 },
+              { label: "30 min", auto: true, mins: 30 },
+              { label: "60 min", auto: true, mins: 60 }
+            ]
+
+            Rectangle {
+              required property var modelData
+              readonly property bool active: (!modelData.auto && !root.autoSyncEnabled)
+                || (modelData.auto && root.autoSyncEnabled && root.selectedInterval === modelData.mins)
+
+              height: 26
+              width: freqLbl.implicitWidth + 18
+              radius: 6
+              color: active ? Theme.surfaceHover : Theme.surfaceDeep
+              border.width: 1
+              border.color: active ? Theme.accent : Theme.border
+
+              Text {
+                id: freqLbl
+                anchors.centerIn: parent
+                text: modelData.label
+                color: active ? Theme.accent : Theme.foreground
+                font.family: Theme.fontFamily
+                font.pixelSize: 11
+                font.bold: active
+              }
+
+              MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: {
+                  root.autoSyncEnabled = modelData.auto
+                  root.selectedInterval = modelData.mins
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    Text {
+      visible: root.errorMessage !== ""
+      Layout.fillWidth: true
+      text: root.errorMessage
+      color: Theme.red
+      font.family: Theme.fontFamily
+      font.pixelSize: 12
+      wrapMode: Text.WordWrap
+    }
+
+    // Primary finish button
+    RowLayout {
+      Layout.fillWidth: true
+
+      Item { Layout.fillWidth: true }
+
+      Button {
+        text: "Guardar y activar cuenta"
+        enabled: Drive.hasRclone && root.selectedRemote !== "" && (root.selectedMode !== "mount" || Drive.hasFuse3)
+        font.family: Theme.fontFamily
+        font.pixelSize: 13
+        font.bold: true
+        leftPadding: 20
+        rightPadding: 20
+        topPadding: 10
+        bottomPadding: 10
+        onClicked: {
+          if (root.selectedRemote === "") {
+            root.errorMessage = "Primero conecta o selecciona una cuenta de Google Drive."
+            return
+          }
+          var dest = root.useCustomPath ? root.customPath : Drive.suggestedLocalPath(root.accountName)
+          Drive.addAccount(
+            root.accountName,
+            root.selectedRemote,
+            root.selectedMode,
+            root.selectedInterval,
+            root.autoSyncEnabled,
+            dest,
+            true
+          )
+        }
+        background: Rectangle {
+          radius: 8
+          color: parent.enabled ? Theme.accent : Theme.surface
+          opacity: parent.enabled ? (parent.hovered ? 0.9 : 1.0) : 0.45
+        }
+        contentItem: Text {
+          text: parent.text
+          color: Theme.darkMode ? Theme.surfaceDeep : "#ffffff"
+          font: parent.font
+          horizontalAlignment: Text.AlignHCenter
+          verticalAlignment: Text.AlignVCenter
+        }
+      }
+    }
+  }
+}

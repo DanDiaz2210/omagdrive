@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "id": "dandiaz2210.omagdrive",
+  "name": "OmaGDrive",
+  "version": "0.1.0",
+  "author": "Jefersson Diaz",
+  "license": "MIT",
+  "description": "Control rápido en la barra de Omarchy para las cuentas configuradas en OmaGDrive.",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "Panel.qml"
+  },
+  "barWidget": {
+    "displayName": "OmaGDrive",
+    "description": "Estado y sincronización rápida de tus cuentas de Google Drive gestionadas con OmaGDrive.",
+    "category": "System",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}

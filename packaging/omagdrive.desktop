@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=OmaGDrive
+GenericName=Google Drive Manager
+Comment=Sincroniza y monta tus cuentas de Google Drive en Omarchy usando rclone
+Exec=omagdrive
+Icon=omagdrive
+Terminal=false
+Categories=Network;Utility;FileTransfer;
+Keywords=google;drive;rclone;bisync;cloud;sync;omarchy;
+StartupWMClass=omagdrive

@@ -1,0 +1,67 @@
+#include <QCoreApplication>
+#include <QGuiApplication>
+#include <QQmlApplicationEngine>
+#include <QQmlContext>
+#include <QQuickStyle>
+#include <QStringList>
+#include <QTextStream>
+
+#include "DriveManager.h"
+#include "ThemeManager.h"
+
+int main(int argc, char *argv[]) {
+  bool wantHelp = false;
+  bool wantUninstall = false;
+  bool forceFlag = false;
+
+  for (int i = 1; i < argc; ++i) {
+    const QString arg = QString::fromLocal8Bit(argv[i]);
+    if (arg == QStringLiteral("--help") || arg == QStringLiteral("-h")) wantHelp = true;
+    else if (arg == QStringLiteral("--uninstall")) wantUninstall = true;
+    else if (arg == QStringLiteral("--force")) forceFlag = true;
+  }
+
+  if (wantHelp) {
+    QTextStream out(stdout);
+    out << "OmaGDrive - Gestor nativo de Google Drive (rclone) para Omarchy\n\n"
+        << "Uso:\n"
+        << "  omagdrive                  Abre la aplicación gráfica\n"
+        << "  omagdrive --uninstall      Sincroniza cambios pendientes y desinstala OmaGDrive\n"
+        << "  omagdrive --uninstall --force  Desinstala incluso si alguna sincronización falla\n"
+        << "  omagdrive --help           Muestra esta ayuda\n";
+    return 0;
+  }
+
+  if (wantUninstall) {
+    QCoreApplication cliApp(argc, argv);
+    cliApp.setApplicationName(QStringLiteral("OmaGDrive"));
+    DriveManager drive;
+    return drive.runCliUninstall(forceFlag);
+  }
+
+  QQuickStyle::setStyle(QStringLiteral("Basic"));
+
+  QGuiApplication app(argc, argv);
+  app.setApplicationName(QStringLiteral("OmaGDrive"));
+  app.setApplicationDisplayName(QStringLiteral("OmaGDrive"));
+  app.setDesktopFileName(QStringLiteral("omagdrive"));
+  app.setOrganizationName(QStringLiteral("DanDiaz2210"));
+
+  ThemeManager theme;
+  DriveManager drive;
+
+  QQmlApplicationEngine engine;
+  engine.rootContext()->setContextProperty(QStringLiteral("Theme"), &theme);
+  engine.rootContext()->setContextProperty(QStringLiteral("Drive"), &drive);
+
+  QObject::connect(
+    &engine,
+    &QQmlApplicationEngine::objectCreationFailed,
+    &app,
+    []() { QCoreApplication::exit(-1); },
+    Qt::QueuedConnection
+  );
+
+  engine.loadFromModule("OmaGDrive", "Main");
+  return app.exec();
+}

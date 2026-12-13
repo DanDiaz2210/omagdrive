@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <!-- Background tile -->
+  <rect x="0" y="0" width="64" height="64" rx="8" fill="#181b20"/>
+
+  <!-- Omarchy-inspired architectural square frame -->
+  <g fill="none" stroke="#88c759" stroke-width="4" stroke-linecap="square" stroke-linejoin="miter">
+    <!-- Top-left corner to top notch -->
+    <path d="M 8 26 V 8 H 27"/>
+    <!-- Top-right through right side to bottom-right -->
+    <path d="M 37 8 H 56 V 56 H 41"/>
+    <!-- Bottom-left corner up to left notch -->
+    <path d="M 31 56 H 8 V 36"/>
+  </g>
+
+  <!-- Bold geometric Omarchy-style G centered inside -->
+  <path d="M 23 18 H 45 V 23 H 24 V 41 H 40 V 36 H 32 V 31 H 45 V 46 H 23 L 19 42 V 22 Z" fill="#f0f4f8"/>
+</svg>
