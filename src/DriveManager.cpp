@@ -1810,6 +1810,33 @@ void DriveManager::removeSystemdUnitsFor(const QString &id) {
   runSystemctl({QStringLiteral("--user"), QStringLiteral("daemon-reload")});
 }
 
+int DriveManager::runCliSchedule(const QString &id, const QString &spec) {
+  QTextStream out(stdout);
+  const int idx = findAccountIndex(id);
+  if (idx < 0) {
+    out << "Cuenta no encontrada: " << id << "\n";
+    return 1;
+  }
+
+  const QString clean = spec.trimmed().toLower();
+  if (clean == QStringLiteral("manual") || clean == QStringLiteral("off") || clean == QStringLiteral("false")) {
+    updateAccountSchedule(id, false, m_accounts[idx].intervalMinutes);
+    out << "manual\n";
+    return 0;
+  }
+
+  bool ok = false;
+  const int mins = clean.toInt(&ok);
+  if (!ok || mins < 5 || mins > 1440) {
+    out << "Intervalo inválido (usa 'manual' o un número entre 5 y 1440 minutos)\n";
+    return 1;
+  }
+
+  updateAccountSchedule(id, true, mins);
+  out << mins << "\n";
+  return 0;
+}
+
 int DriveManager::runCliSync(const QString &id, const QString &mode, bool notifyOnSuccess) {
   const int idx = findAccountIndex(id);
   if (idx < 0) {

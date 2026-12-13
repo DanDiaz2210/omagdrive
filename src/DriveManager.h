@@ -106,6 +106,7 @@ public:
   // Safe CLI helpers (used by systemd timers & terminal)
   void ensureBarPluginInstalled() const;
   int runCliSync(const QString &id, const QString &mode = QStringLiteral("bisync"), bool notifyOnSuccess = false);
+  int runCliSchedule(const QString &id, const QString &spec);
   int runCliUninstall(bool force = false);
 
 signals:

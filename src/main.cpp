@@ -17,6 +17,9 @@ int main(int argc, char *argv[]) {
   QString syncId;
   QString syncMode = QStringLiteral("bisync");
   bool notifySuccess = false;
+  bool wantSchedule = false;
+  QString scheduleId;
+  QString scheduleSpec;
 
   for (int i = 1; i < argc; ++i) {
     const QString arg = QString::fromLocal8Bit(argv[i]);
@@ -29,6 +32,10 @@ int main(int argc, char *argv[]) {
     else if (arg == QStringLiteral("--sync") && i + 1 < argc) {
       wantSync = true;
       syncId = QString::fromLocal8Bit(argv[++i]);
+    } else if (arg == QStringLiteral("--schedule") && i + 2 < argc) {
+      wantSchedule = true;
+      scheduleId = QString::fromLocal8Bit(argv[++i]);
+      scheduleSpec = QString::fromLocal8Bit(argv[++i]);
     }
   }
 
@@ -36,12 +43,20 @@ int main(int argc, char *argv[]) {
     QTextStream out(stdout);
     out << "OmaGDrive - Gestor nativo de Google Drive (rclone) para Omarchy\n\n"
         << "Uso:\n"
-        << "  omagdrive                      Abre la aplicación gráfica\n"
-        << "  omagdrive --sync <id>          Ejecuta bisync seguro y actualiza el estado\n"
-        << "  omagdrive --uninstall          Sincroniza cambios pendientes y desinstala OmaGDrive\n"
-        << "  omagdrive --uninstall --force  Desinstala incluso si alguna sincronización falla\n"
-        << "  omagdrive --help               Muestra esta ayuda\n";
+        << "  omagdrive                              Abre la aplicación gráfica\n"
+        << "  omagdrive --sync <id>                  Ejecuta bisync seguro y actualiza el estado\n"
+        << "  omagdrive --schedule <id> <min|manual> Cambia la frecuencia automática (5-1440 min o manual)\n"
+        << "  omagdrive --uninstall                  Sincroniza cambios pendientes y desinstala OmaGDrive\n"
+        << "  omagdrive --uninstall --force          Desinstala incluso si alguna sincronización falla\n"
+        << "  omagdrive --help                       Muestra esta ayuda\n";
     return 0;
+  }
+
+  if (wantSchedule) {
+    QCoreApplication cliApp(argc, argv);
+    cliApp.setApplicationName(QStringLiteral("OmaGDrive"));
+    DriveManager drive;
+    return drive.runCliSchedule(scheduleId, scheduleSpec);
   }
 
   if (wantSync) {

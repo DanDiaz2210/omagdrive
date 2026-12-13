@@ -39,6 +39,17 @@ Item {
   property double liveQuotaUsed: -1
   property double liveQuotaTotal: -1
   property int clockTick: 0
+  property bool showCustomSchedule: false
+  property string customHoursText: "0"
+  property string customMinutesText: "10"
+
+  readonly property int currentIntervalMins: currentAccount ? Math.max(5, Number(currentAccount.intervalMinutes || 5)) : 5
+  readonly property bool currentAutoEnabled: currentAccount ? Boolean(currentAccount.autoEnabled) : false
+  readonly property bool currentHasCustomInterval: currentAutoEnabled
+    && currentIntervalMins !== 5
+    && currentIntervalMins !== 15
+    && currentIntervalMins !== 30
+    && currentIntervalMins !== 60
 
   readonly property var currentAccount: {
     if (!accounts || accounts.length === 0) return null
@@ -107,6 +118,45 @@ Item {
 
   function close() {
     popupOpen = false
+  }
+
+  function formatIntervalLabel(mins) {
+    var mTotal = Math.max(5, Number(mins || 5))
+    var h = Math.floor(mTotal / 60)
+    var m = mTotal % 60
+    if (h > 0 && m > 0) return h + "h " + m + "m"
+    if (h > 0) return h + "h"
+    return m + "m"
+  }
+
+  function parsedCustomMinutes() {
+    var h = customHoursText.trim() === "" ? 0 : parseInt(customHoursText, 10)
+    var m = customMinutesText.trim() === "" ? 0 : parseInt(customMinutesText, 10)
+    if (isNaN(h) || isNaN(m) || h < 0 || m < 0 || h > 24 || m > 59) return -1
+    return h * 60 + m
+  }
+
+  function applySchedule(autoEnabled, mins) {
+    if (!currentAccount || scheduleProc.running) return
+    var acc = currentAccount
+    var spec = autoEnabled ? String(Math.max(5, Math.min(1440, Number(mins || 5)))) : "manual"
+    autoTimerEnabled = autoEnabled
+    showCustomSchedule = false
+    scheduleProc.pendingLabel = autoEnabled
+      ? ("Frecuencia actualizada: cada " + formatIntervalLabel(Number(spec)))
+      : "Frecuencia cambiada a Manual"
+    scheduleProc.command = [
+      "bash", "-c",
+      "omagdrive --schedule " + shellSingleQuote(acc.id) + " " + shellSingleQuote(spec) + " 2>&1"
+    ]
+    scheduleProc.running = true
+  }
+
+  function applyCustomSchedule() {
+    var total = parsedCustomMinutes()
+    if (total >= 5 && total <= 1440) {
+      applySchedule(true, total)
+    }
   }
 
   function formatBytes(bytes) {
@@ -198,6 +248,7 @@ Item {
     selectedId = id
     resyncConfirmArmed = false
     resyncConfirmTimer.stop()
+    showCustomSchedule = false
     liveQuotaUsed = -1
     liveQuotaTotal = -1
     logLines = []
@@ -238,16 +289,17 @@ Item {
   }
 
   function toggleAutoUnit() {
-    if (!currentAccount || timerToggleProc.running) return
+    if (!currentAccount) return
     var acc = currentAccount
-    var unit = acc.mode === "mount"
-      ? ("omagdrive-mount-" + acc.id + ".service")
-      : ("omagdrive-bisync-" + acc.id + ".timer")
+    if (acc.mode !== "mount") {
+      applySchedule(!autoTimerEnabled, currentIntervalMins)
+      return
+    }
+    if (timerToggleProc.running) return
+    var unit = "omagdrive-mount-" + acc.id + ".service"
     var nextEnable = !autoTimerEnabled
     autoTimerEnabled = nextEnable
-    var action = acc.mode === "mount"
-      ? (nextEnable ? "enable" : "disable")
-      : (nextEnable ? "enable --now" : "disable --now")
+    var action = nextEnable ? "enable" : "disable"
     timerToggleProc.command = [
       "bash", "-c",
       "systemctl --user " + action + " " + shellSingleQuote(unit) + " >/dev/null 2>&1 && " + (nextEnable ? "echo enabled" : "echo disabled") + " || echo disabled"
@@ -317,6 +369,7 @@ Item {
     } else {
       resyncConfirmArmed = false
       resyncConfirmTimer.stop()
+      showCustomSchedule = false
     }
   }
 
@@ -425,6 +478,20 @@ Item {
     stdout: SplitParser {
       onRead: function(line) {
         root.autoTimerEnabled = String(line || "").trim() === "enabled"
+      }
+    }
+  }
+
+  Process {
+    id: scheduleProc
+    property string pendingLabel: ""
+    onExited: function(code) {
+      if (code === 0) {
+        if (pendingLabel !== "") root.appendLog("✓ " + pendingLabel)
+        cfgFile.reload()
+        root.refreshAccountRuntime()
+      } else {
+        root.appendLog("✗ No se pudo actualizar la frecuencia.")
       }
     }
   }
@@ -948,7 +1015,9 @@ Item {
           Text {
             text: root.currentAccount && root.currentAccount.mode === "mount"
               ? "Montar al iniciar sesión"
-              : ("Sync automático (cada " + (root.currentAccount ? root.currentAccount.intervalMinutes : 5) + " min)")
+              : (root.autoTimerEnabled
+                ? ("Sync automático (cada " + root.formatIntervalLabel(root.currentIntervalMins) + ")")
+                : "Sync automático (Manual)")
             color: root.fg
             font.family: root.fontName
             font.pixelSize: Style.font.bodySmall
@@ -963,6 +1032,170 @@ Item {
             foreground: root.fg
             anchors.verticalCenter: parent.verticalCenter
             onToggled: root.toggleAutoUnit()
+          }
+        }
+
+        // Quick & custom sync frequency selector (bisync mode)
+        Flow {
+          visible: !!root.currentAccount && root.currentAccount.mode !== "mount"
+          width: parent.width
+          spacing: Style.space(5)
+
+          Repeater {
+            model: [
+              { label: "Manual", auto: false, mins: 5 },
+              { label: "5m", auto: true, mins: 5 },
+              { label: "15m", auto: true, mins: 15 },
+              { label: "30m", auto: true, mins: 30 },
+              { label: "60m", auto: true, mins: 60 }
+            ]
+
+            Button {
+              required property var modelData
+              readonly property bool active: !root.showCustomSchedule && (
+                (!modelData.auto && !root.autoTimerEnabled)
+                || (modelData.auto && root.autoTimerEnabled && root.currentIntervalMins === modelData.mins)
+              )
+              text: modelData.label
+              fontFamily: root.fontName
+              fontSize: Style.font.caption
+              foreground: root.fg
+              bordered: true
+              selected: active
+              horizontalPadding: Style.space(7)
+              verticalPadding: Style.space(3)
+              onClicked: root.applySchedule(modelData.auto, modelData.mins)
+            }
+          }
+
+          Button {
+            text: root.currentHasCustomInterval ? (root.formatIntervalLabel(root.currentIntervalMins) + " ✎") : "Personalizado"
+            fontFamily: root.fontName
+            fontSize: Style.font.caption
+            foreground: root.fg
+            bordered: true
+            selected: root.showCustomSchedule || root.currentHasCustomInterval
+            horizontalPadding: Style.space(7)
+            verticalPadding: Style.space(3)
+            onClicked: {
+              root.showCustomSchedule = !root.showCustomSchedule
+              if (root.showCustomSchedule) {
+                root.customHoursText = String(Math.floor(root.currentIntervalMins / 60))
+                root.customMinutesText = String(root.currentIntervalMins % 60)
+                panelMinInput.forceActiveFocus()
+              }
+            }
+          }
+        }
+
+        // Inline Hours + Minutes editor inside popup
+        Column {
+          visible: !!root.currentAccount && root.currentAccount.mode !== "mount" && root.showCustomSchedule
+          width: parent.width
+          spacing: Style.space(5)
+
+          readonly property int totalMins: root.parsedCustomMinutes()
+          readonly property bool validTotal: totalMins >= 5 && totalMins <= 1440
+
+          Row {
+            width: parent.width
+            spacing: Style.space(5)
+
+            Text {
+              text: "Cada"
+              color: root.fgMuted
+              font.family: root.fontName
+              font.pixelSize: Style.font.caption
+              anchors.verticalCenter: parent.verticalCenter
+            }
+
+            Rectangle {
+              width: Style.space(42)
+              height: Style.space(24)
+              radius: 5
+              color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.08)
+              border.width: 1
+              border.color: panelHourInput.activeFocus ? Commons.Color.accent : Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.25)
+
+              TextInput {
+                id: panelHourInput
+                anchors.fill: parent
+                horizontalAlignment: TextInput.AlignHCenter
+                verticalAlignment: TextInput.AlignVCenter
+                color: root.fg
+                font.family: root.fontName
+                font.pixelSize: Style.font.caption
+                text: root.customHoursText
+                validator: IntValidator { bottom: 0; top: 24 }
+                selectByMouse: true
+                onTextEdited: root.customHoursText = text
+                onAccepted: root.applyCustomSchedule()
+                Keys.onEscapePressed: root.close()
+              }
+            }
+
+            Text {
+              text: "h"
+              color: root.fgMuted
+              font.family: root.fontName
+              font.pixelSize: Style.font.caption
+              anchors.verticalCenter: parent.verticalCenter
+            }
+
+            Rectangle {
+              width: Style.space(42)
+              height: Style.space(24)
+              radius: 5
+              color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.08)
+              border.width: 1
+              border.color: panelMinInput.activeFocus ? Commons.Color.accent : Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.25)
+
+              TextInput {
+                id: panelMinInput
+                anchors.fill: parent
+                horizontalAlignment: TextInput.AlignHCenter
+                verticalAlignment: TextInput.AlignVCenter
+                color: root.fg
+                font.family: root.fontName
+                font.pixelSize: Style.font.caption
+                text: root.customMinutesText
+                validator: IntValidator { bottom: 0; top: 59 }
+                selectByMouse: true
+                onTextEdited: root.customMinutesText = text
+                onAccepted: root.applyCustomSchedule()
+                Keys.onEscapePressed: root.close()
+              }
+            }
+
+            Text {
+              text: "min"
+              color: root.fgMuted
+              font.family: root.fontName
+              font.pixelSize: Style.font.caption
+              anchors.verticalCenter: parent.verticalCenter
+            }
+
+            Button {
+              text: "Aplicar"
+              fontFamily: root.fontName
+              fontSize: Style.font.caption
+              foreground: root.fg
+              bordered: true
+              selected: parent.parent.validTotal
+              enabled: parent.parent.validTotal && !scheduleProc.running
+              opacity: enabled ? 1.0 : 0.45
+              horizontalPadding: Style.space(8)
+              verticalPadding: Style.space(3)
+              onClicked: root.applyCustomSchedule()
+            }
+          }
+
+          Text {
+            width: parent.width
+            text: parent.validTotal ? "Rango permitido: 5 min – 24 h" : "Ingresa entre 5 min y 24 h (máx. 24 h 0 min)"
+            color: parent.validTotal ? root.fgSubtle : root.urgentColor
+            font.family: root.fontName
+            font.pixelSize: Style.font.caption
           }
         }
       }
