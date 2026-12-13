@@ -626,8 +626,10 @@ ScrollView {
 
         // Account label & destination folder
         RowLayout {
+          id: folderRow
           Layout.fillWidth: true
           spacing: 10
+          readonly property int fieldHeight: 34
 
           ColumnLayout {
             Layout.preferredWidth: 205
@@ -646,6 +648,13 @@ ScrollView {
             TextField {
               id: accNameField
               Layout.fillWidth: true
+              Layout.preferredHeight: folderRow.fieldHeight
+              implicitHeight: folderRow.fieldHeight
+              topPadding: 0
+              bottomPadding: 0
+              leftPadding: 10
+              rightPadding: 10
+              verticalAlignment: TextInput.AlignVCenter
               text: root.accountName
               placeholderText: root.detectedEmail !== "" ? root.detectedEmail : "Ej. Personal, Trabajo o tu correo"
               onTextChanged: root.accountName = text
@@ -692,8 +701,8 @@ ScrollView {
 
               Rectangle {
                 Layout.fillWidth: true
-                Layout.preferredHeight: Math.max(32, accNameField.implicitHeight)
-                implicitHeight: Math.max(32, accNameField.implicitHeight)
+                Layout.preferredHeight: folderRow.fieldHeight
+                implicitHeight: folderRow.fieldHeight
                 radius: 6
                 color: Theme.surfaceDeep
                 border.width: 1
@@ -713,12 +722,15 @@ ScrollView {
               }
 
               Button {
-                Layout.preferredHeight: Math.max(32, accNameField.implicitHeight)
+                Layout.preferredHeight: folderRow.fieldHeight
+                implicitHeight: folderRow.fieldHeight
+                topPadding: 0
+                bottomPadding: 0
+                leftPadding: 10
+                rightPadding: 10
                 text: "Cambiar ubicación…"
                 font.family: Theme.fontFamily
                 font.pixelSize: 11
-                leftPadding: 10
-                rightPadding: 10
                 onClicked: onbFolderDialog.open()
                 background: Rectangle {
                   radius: 6
