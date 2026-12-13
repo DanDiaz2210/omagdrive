@@ -9,12 +9,15 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QNetworkReply>
+#include <QNetworkRequest>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QSet>
 #include <QStandardPaths>
 #include <QTextStream>
 #include <QThread>
+#include <QUrl>
 
 #include <csignal>
 #include <cstdio>
@@ -28,15 +31,30 @@ DriveManager::DriveManager(QObject *parent)
   refreshEnvironment();
   refreshMountStates();
 
+  // Ensure existing bisync folders carry their hidden .omagdrive-id marker
+  for (auto &acc : m_accounts) {
+    if (acc.mode == QStringLiteral("bisync") && QFileInfo::exists(acc.localPath) && !acc.mounted) {
+      if (readFolderMarker(acc.localPath).isEmpty()) {
+        writeFolderMarker(acc.localPath, acc.id);
+        syncSystemdUnitsFor(acc);
+      }
+    }
+  }
+  scanFolderIntegrity();
+
   if (!m_accounts.isEmpty() && m_selectedAccountId.isEmpty()) {
     m_selectedAccountId = m_accounts.first().id;
   }
 
   for (const auto &acc : m_accounts) {
     refreshQuota(acc.id);
+    if (acc.email.isEmpty()) refreshAccountEmail(acc.id);
   }
 
-  connect(&m_pollTimer, &QTimer::timeout, this, &DriveManager::refreshMountStates);
+  connect(&m_pollTimer, &QTimer::timeout, this, [this]() {
+    refreshMountStates();
+    scanFolderIntegrity();
+  });
   m_pollTimer.start(8000);
 }
 
@@ -74,6 +92,15 @@ QString DriveManager::slugify(const QString &input) const {
   return s;
 }
 
+QString DriveManager::sanitizeFolderName(const QString &input) const {
+  QString clean = input.trimmed();
+  static const QRegularExpression forbidden(QStringLiteral("[/\\\\:\\*\\?\"<>\\|]+"));
+  clean.replace(forbidden, QStringLiteral("-"));
+  while (clean.startsWith('.')) clean.remove(0, 1);
+  clean = clean.trimmed();
+  return clean;
+}
+
 QString DriveManager::sanitizeRemote(const QString &remote) const {
   QString r = remote.trimmed();
   while (r.endsWith(':')) r.chop(1);
@@ -101,6 +128,7 @@ QVariantList DriveManager::accounts() const {
     QVariantMap m;
     m.insert(QStringLiteral("id"), acc.id);
     m.insert(QStringLiteral("name"), acc.name);
+    m.insert(QStringLiteral("email"), acc.email);
     m.insert(QStringLiteral("remote"), acc.remote);
     m.insert(QStringLiteral("localPath"), acc.localPath);
     m.insert(QStringLiteral("mode"), acc.mode);
@@ -121,6 +149,9 @@ QVariantList DriveManager::accounts() const {
     m.insert(QStringLiteral("progressEta"), acc.progressEta);
     m.insert(QStringLiteral("progressFile"), acc.progressFile);
     m.insert(QStringLiteral("mounted"), acc.mounted);
+    m.insert(QStringLiteral("folderMissing"), acc.folderMissing);
+    m.insert(QStringLiteral("detectedRenamedPath"), acc.detectedRenamedPath);
+    m.insert(QStringLiteral("detectedRenamedName"), acc.detectedRenamedName);
     m.insert(QStringLiteral("logLines"), acc.logLines);
     list.append(m);
   }
@@ -153,6 +184,153 @@ void DriveManager::sendNotification(const QString &title, const QString &body, b
     QStringLiteral("-u"), critical ? QStringLiteral("critical") : QStringLiteral("normal"),
     title, body
   });
+}
+
+void DriveManager::writeFolderMarker(const QString &dirPath, const QString &accountId) const {
+  if (dirPath.isEmpty() || accountId.isEmpty() || !QFileInfo::exists(dirPath)) return;
+  QSaveFile f(QDir(dirPath).filePath(QLatin1String(kMarkerFileName)));
+  if (f.open(QIODevice::WriteOnly | QIODevice::Text)) {
+    f.write((accountId + QStringLiteral("\n")).toUtf8());
+    f.commit();
+  }
+}
+
+QString DriveManager::readFolderMarker(const QString &dirPath) const {
+  QFile f(QDir(dirPath).filePath(QLatin1String(kMarkerFileName)));
+  if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) return {};
+  return QString::fromUtf8(f.readAll()).trimmed();
+}
+
+QString DriveManager::findRenamedFolderForId(const QString &accountId, const QString &expectedPath) const {
+  if (accountId.isEmpty()) return {};
+  const QString cleanExpected = QDir::cleanPath(expectedPath);
+  QDir root(m_rootDir);
+  const QFileInfoList subdirs = root.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot);
+  for (const QFileInfo &entry : subdirs) {
+    const QString candidate = QDir::cleanPath(entry.absoluteFilePath());
+    if (candidate == cleanExpected) continue;
+    if (readFolderMarker(candidate) == accountId) {
+      return candidate;
+    }
+  }
+  return {};
+}
+
+bool DriveManager::verifyBisyncFolderPresent(Account &acc) {
+  if (acc.mode != QStringLiteral("bisync")) return true;
+
+  const bool dirOk = QFileInfo::exists(acc.localPath) && QFileInfo(acc.localPath).isDir();
+  const QString marker = dirOk ? readFolderMarker(acc.localPath) : QString();
+  if (dirOk && (marker.isEmpty() || marker == acc.id)) {
+    if (marker.isEmpty()) writeFolderMarker(acc.localPath, acc.id);
+    acc.folderMissing = false;
+    acc.detectedRenamedPath.clear();
+    acc.detectedRenamedName.clear();
+    return true;
+  }
+
+  acc.folderMissing = true;
+  const QString found = findRenamedFolderForId(acc.id, acc.localPath);
+  acc.detectedRenamedPath = found;
+  acc.detectedRenamedName = found.isEmpty() ? QString() : QFileInfo(found).fileName();
+  return false;
+}
+
+void DriveManager::scanFolderIntegrity() {
+  bool changed = false;
+  for (auto &acc : m_accounts) {
+    if (acc.mode != QStringLiteral("bisync") || acc.busy) continue;
+    const bool prevMissing = acc.folderMissing;
+    const QString prevFound = acc.detectedRenamedPath;
+
+    const bool ok = verifyBisyncFolderPresent(acc);
+    if (!ok) {
+      if (!prevMissing) {
+        acc.lastStatus = QStringLiteral("error");
+        acc.lastSummary = acc.detectedRenamedName.isEmpty()
+                              ? QStringLiteral("Carpeta local no encontrada. Sincronización pausada por seguridad.")
+                              : QStringLiteral("Detectado cambio de nombre a '%1'. Sincronización pausada por seguridad.").arg(acc.detectedRenamedName);
+        appendAccountLog(acc, QStringLiteral("⚠ ") + acc.lastSummary);
+        sendNotification(QStringLiteral("OmaGDrive · %1").arg(acc.name), acc.lastSummary, true);
+      }
+    }
+
+    if (acc.folderMissing != prevMissing || acc.detectedRenamedPath != prevFound) {
+      changed = true;
+    }
+  }
+  if (changed) emit accountsChanged();
+}
+
+QString DriveManager::readRemoteAccessToken(const QString &remoteWithColon) const {
+  const QString remoteKey = sanitizeRemote(remoteWithColon);
+  const QString rcloneBin = QStandardPaths::findExecutable(QStringLiteral("rclone"));
+  if (rcloneBin.isEmpty()) return {};
+
+  QProcess dumpProc;
+  dumpProc.start(rcloneBin, {QStringLiteral("config"), QStringLiteral("dump")});
+  if (!dumpProc.waitForFinished(3000) || dumpProc.exitCode() != 0) return {};
+
+  const QJsonDocument doc = QJsonDocument::fromJson(dumpProc.readAllStandardOutput());
+  if (!doc.isObject()) return {};
+  const QJsonObject remObj = doc.object().value(remoteKey).toObject();
+  const QString tokenStr = remObj.value(QStringLiteral("token")).toString();
+  if (tokenStr.isEmpty()) return {};
+
+  const QJsonDocument tokDoc = QJsonDocument::fromJson(tokenStr.toUtf8());
+  if (!tokDoc.isObject()) return {};
+  return tokDoc.object().value(QStringLiteral("access_token")).toString();
+}
+
+void DriveManager::fetchDriveUserEmail(const QString &remoteWithColon, const QString &accountId) {
+  const QString token = readRemoteAccessToken(remoteWithColon);
+  if (token.isEmpty()) return;
+
+  QNetworkRequest req(QUrl(QStringLiteral("https://www.googleapis.com/drive/v3/about?fields=user(emailAddress,displayName)")));
+  req.setRawHeader("Authorization", QByteArray("Bearer ") + token.toUtf8());
+  req.setTransferTimeout(6000);
+
+  QNetworkReply *reply = m_net.get(req);
+  connect(reply, &QNetworkReply::finished, this, [this, reply, remoteWithColon, accountId]() {
+    const QByteArray body = reply->readAll();
+    const bool ok = (reply->error() == QNetworkReply::NoError);
+    reply->deleteLater();
+    if (!ok) return;
+
+    const QJsonDocument doc = QJsonDocument::fromJson(body);
+    if (!doc.isObject()) return;
+    const QString email = doc.object().value(QStringLiteral("user")).toObject().value(QStringLiteral("emailAddress")).toString().trimmed();
+    if (email.isEmpty()) return;
+
+    if (!accountId.isEmpty()) {
+      const int idx = findAccountIndex(accountId);
+      if (idx >= 0 && m_accounts[idx].email != email) {
+        m_accounts[idx].email = email;
+        saveConfig();
+        emit accountsChanged();
+      }
+    }
+    emit remoteEmailResolved(remoteWithColon, email);
+  });
+}
+
+void DriveManager::lookupRemoteEmail(const QString &remoteName) {
+  if (!m_hasRclone) return;
+  const QString norm = normalizeRemoteWithColon(remoteName);
+  // Trigger lightweight rclone about first so rclone refreshes expired OAuth token if needed
+  auto *proc = new QProcess(this);
+  connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+          this, [this, proc, norm](int, QProcess::ExitStatus) {
+    proc->deleteLater();
+    fetchDriveUserEmail(norm, QString());
+  });
+  proc->start(QStringLiteral("/usr/bin/rclone"), {QStringLiteral("about"), norm, QStringLiteral("--json")});
+}
+
+void DriveManager::refreshAccountEmail(const QString &id) {
+  const int idx = findAccountIndex(id);
+  if (idx < 0 || !m_hasRclone) return;
+  fetchDriveUserEmail(m_accounts[idx].remote, id);
 }
 
 QList<DriveManager::OpenProcInfo> DriveManager::findOpenProcesses(const QString &dirPath) const {
@@ -237,8 +415,6 @@ bool DriveManager::closeProcessesGracefully(const QString &dirPath, QStringList 
 
 bool DriveManager::flushAndUnmountSync(const Account &acc, int timeoutMs) const {
   const QString unit = QStringLiteral("omagdrive-mount-%1.service").arg(acc.id);
-  // Graceful systemctl stop sends SIGTERM to rclone mount so it finishes uploading
-  // any pending VFS write-back files to Google Drive before exiting and unmounting.
   runSystemctl({QStringLiteral("--user"), QStringLiteral("stop"), unit});
 
   QElapsedTimer timer;
@@ -258,13 +434,14 @@ bool DriveManager::flushAndUnmountSync(const Account &acc, int timeoutMs) const 
 }
 
 int DriveManager::runBisyncBlocking(const Account &acc, const QString &mode, QString *outputOut) const {
-  QDir().mkpath(acc.localPath);
+  if (!QFileInfo::exists(acc.localPath)) return 98;
   QStringList args;
   const QString lockFile = QStringLiteral("/tmp/omagdrive-%1.lock").arg(acc.id);
   args << QStringLiteral("-E") << QStringLiteral("99") << QStringLiteral("-n") << lockFile
        << QStringLiteral("/usr/bin/rclone") << QStringLiteral("bisync")
        << acc.remote << acc.localPath
-       << QStringLiteral("--check-first") << QStringLiteral("--verbose") << QStringLiteral("--fast-list");
+       << QStringLiteral("--check-first") << QStringLiteral("--verbose") << QStringLiteral("--fast-list")
+       << QStringLiteral("--exclude") << QLatin1String(kMarkerFileName);
   for (const QString &pattern : acc.excludes) {
     args << QStringLiteral("--exclude") << pattern;
   }
@@ -282,7 +459,6 @@ int DriveManager::runBisyncBlocking(const Account &acc, const QString &mode, QSt
 bool DriveManager::clearFolderContentsSafely(const QString &dirPath) const {
   const QString clean = QDir::cleanPath(dirPath);
   const QString home = QDir::cleanPath(QDir::homePath());
-  // Never allow clearing root, home, or OmaGDrive root itself
   if (clean.isEmpty() || clean == QStringLiteral("/") || clean == home || clean == QDir::cleanPath(m_rootDir)) {
     return false;
   }
@@ -397,6 +573,7 @@ void DriveManager::startOAuthConnect(const QString &remoteName) {
     if (ok) {
       m_oauthStatus = QStringLiteral("Cuenta conectada como %1:").arg(cleanName);
       refreshEnvironment();
+      lookupRemoteEmail(cleanName + QStringLiteral(":"));
     } else {
       m_oauthStatus = QStringLiteral("No se completó la autorización (%1).").arg(output.left(120));
     }
@@ -421,10 +598,8 @@ void DriveManager::cancelOAuth() {
 }
 
 QString DriveManager::suggestedLocalPath(const QString &accountName) const {
-  QString clean = accountName.trimmed();
-  static const QRegularExpression slashRe(QStringLiteral("[/\\\\]+"));
-  clean.replace(slashRe, QStringLiteral("-"));
-  if (clean.isEmpty()) clean = QStringLiteral("Personal");
+  QString clean = sanitizeFolderName(accountName);
+  if (clean.isEmpty()) clean = QStringLiteral("MiDrive");
   return m_rootDir + QStringLiteral("/") + clean;
 }
 
@@ -435,9 +610,12 @@ QString DriveManager::addAccount(
     int intervalMinutes,
     bool autoEnabled,
     const QString &customLocalPath,
-    bool runInitialAction) {
+    bool runInitialAction,
+    const QString &knownEmail) {
   Account acc;
-  acc.name = name.trimmed().isEmpty() ? QStringLiteral("Personal") : name.trimmed();
+  const QString cleanName = sanitizeFolderName(name);
+  acc.name = cleanName.isEmpty() ? QStringLiteral("MiDrive") : cleanName;
+  acc.email = knownEmail.trimmed();
 
   QString baseId = slugify(acc.name);
   QString id = baseId;
@@ -460,6 +638,9 @@ QString DriveManager::addAccount(
 
   QDir().mkpath(m_rootDir);
   QDir().mkpath(acc.localPath);
+  if (acc.mode == QStringLiteral("bisync")) {
+    writeFolderMarker(acc.localPath, acc.id);
+  }
   ensureFileManagerBookmark();
 
   m_accounts.append(acc);
@@ -471,6 +652,7 @@ QString DriveManager::addAccount(
   emit selectedAccountIdChanged();
 
   refreshQuota(acc.id);
+  if (acc.email.isEmpty()) refreshAccountEmail(acc.id);
   if (runInitialAction) {
     if (acc.mode == QStringLiteral("mount")) {
       mountAccount(acc.id);
@@ -479,6 +661,105 @@ QString DriveManager::addAccount(
     }
   }
   return acc.id;
+}
+
+QString DriveManager::renameAccount(const QString &id, const QString &newName, bool closeOpenProcesses) {
+  const int idx = findAccountIndex(id);
+  if (idx < 0) return QStringLiteral("Cuenta no encontrada.");
+  if (m_accounts[idx].busy) return QStringLiteral("Espera a que termine la sincronización actual.");
+
+  const QString clean = sanitizeFolderName(newName);
+  if (clean.isEmpty()) return QStringLiteral("Escribe un nombre válido para la carpeta.");
+
+  Account &acc = m_accounts[idx];
+  if (clean == acc.name) return {};
+
+  const QString parentDir = QFileInfo(acc.localPath).absolutePath();
+  const QString nextPath = QDir(parentDir).filePath(clean);
+  if (QDir::cleanPath(nextPath) != QDir::cleanPath(acc.localPath) && QFileInfo::exists(nextPath)) {
+    return QStringLiteral("Ya existe una carpeta llamada '%1'.").arg(clean);
+  }
+
+  // Close open processes safely before touching mount or folder name
+  QStringList stillOpen;
+  if (closeOpenProcesses) {
+    if (!closeProcessesGracefully(acc.localPath, &stillOpen)) {
+      return QStringLiteral("Cierra primero los archivos abiertos (%1).").arg(stillOpen.join(QStringLiteral(", ")));
+    }
+  } else if (!openProcessesForAccount(id).isEmpty()) {
+    return QStringLiteral("Hay archivos abiertos en esta carpeta.");
+  }
+
+  const bool wasMounted = isPathMounted(acc.localPath);
+  if (wasMounted) {
+    if (!flushAndUnmountSync(acc, 20000)) {
+      return QStringLiteral("No se pudo desmontar la unidad para renombrarla.");
+    }
+    acc.mounted = false;
+  }
+
+  // Pause timers while renaming
+  removeSystemdUnitsFor(acc.id);
+
+  if (QFileInfo::exists(acc.localPath) && QDir::cleanPath(nextPath) != QDir::cleanPath(acc.localPath)) {
+    if (!QDir().rename(acc.localPath, nextPath)) {
+      syncSystemdUnitsFor(acc);
+      if (wasMounted) mountAccount(id);
+      return QStringLiteral("No se pudo renombrar la carpeta en disco.");
+    }
+  } else {
+    QDir().mkpath(nextPath);
+  }
+
+  acc.name = clean;
+  acc.localPath = nextPath;
+  acc.folderMissing = false;
+  acc.detectedRenamedPath.clear();
+  acc.detectedRenamedName.clear();
+  if (acc.mode == QStringLiteral("bisync")) {
+    writeFolderMarker(acc.localPath, acc.id);
+  }
+  acc.lastSummary = QStringLiteral("Carpeta renombrada a '%1'").arg(clean);
+  appendAccountLog(acc, QStringLiteral("✓ Renombrada con seguridad a %1").arg(nextPath));
+  saveConfig();
+  syncSystemdUnitsFor(acc);
+  emit accountsChanged();
+
+  if (acc.mode == QStringLiteral("mount")) {
+    if (wasMounted) mountAccount(id);
+  } else {
+    // Rebuild rclone bisync path listing cleanly without re-downloading identical files
+    syncAccount(id, QStringLiteral("resync"));
+  }
+  return {};
+}
+
+QString DriveManager::adoptRenamedFolder(const QString &id) {
+  const int idx = findAccountIndex(id);
+  if (idx < 0) return QStringLiteral("Cuenta no encontrada.");
+  Account &acc = m_accounts[idx];
+
+  const QString found = findRenamedFolderForId(acc.id, acc.localPath);
+  if (found.isEmpty() || !QFileInfo::exists(found)) {
+    return QStringLiteral("No se encontró la carpeta renombrada.");
+  }
+
+  const QString nextName = QFileInfo(found).fileName();
+  removeSystemdUnitsFor(acc.id);
+  acc.name = nextName;
+  acc.localPath = found;
+  acc.folderMissing = false;
+  acc.detectedRenamedPath.clear();
+  acc.detectedRenamedName.clear();
+  acc.lastStatus = QStringLiteral("ok");
+  acc.lastSummary = QStringLiteral("Nueva ruta adoptada: %1").arg(nextName);
+  appendAccountLog(acc, QStringLiteral("✓ Ruta actualizada a %1. Reconstruyendo índice…").arg(found));
+  saveConfig();
+  syncSystemdUnitsFor(acc);
+  emit accountsChanged();
+
+  syncAccount(id, QStringLiteral("resync"));
+  return {};
 }
 
 void DriveManager::removeAccount(const QString &id, bool deleteLocalFiles) {
@@ -522,10 +803,9 @@ void DriveManager::switchAccountModeSafe(const QString &id, const QString &targe
   Account &acc = m_accounts[idx];
 
   if (nextMode == QStringLiteral("bisync")) {
-    // --- TRANSITION: Cloud Mount (bajo demanda) -> Local Bisync ---
-    // 1) Close open files gracefully so no document is left dirty.
     acc.busy = true;
     acc.busyMode = QStringLiteral("switch-to-bisync");
+    resetAccountProgress(acc);
     acc.logLines.clear();
     appendAccountLog(acc, QStringLiteral("Preparando cambio seguro a Copia local (Bisync)…"));
     emit accountsChanged();
@@ -556,7 +836,6 @@ void DriveManager::switchAccountModeSafe(const QString &id, const QString &targe
       return;
     }
 
-    // 2) Graceful stop of rclone mount: flushes ALL pending VFS uploads to Google Drive before unmounting.
     if (isPathMounted(acc.localPath)) {
       appendAccountLog(acc, QStringLiteral("Subiendo cambios pendientes de caché VFS y desmontando unidad…"));
       emit accountsChanged();
@@ -572,12 +851,14 @@ void DriveManager::switchAccountModeSafe(const QString &id, const QString &targe
       }
     }
 
-    // 3) Switch units to bisync and launch initial --resync so Drive -> Local is initialized cleanly.
     acc.mounted = false;
     acc.busy = false;
     acc.busyMode.clear();
     removeSystemdUnitsFor(id);
+    QDir().mkpath(acc.localPath);
+    writeFolderMarker(acc.localPath, acc.id);
     acc.mode = QStringLiteral("bisync");
+    acc.folderMissing = false;
     acc.lastSummary = QStringLiteral("Unidad vaciada en Drive. Iniciando copia local inicial…");
     saveConfig();
     syncSystemdUnitsFor(acc);
@@ -587,19 +868,25 @@ void DriveManager::switchAccountModeSafe(const QString &id, const QString &targe
     return;
   }
 
-  // --- TRANSITION: Local Bisync -> Cloud Mount (bajo demanda) ---
+  // Local Bisync -> Cloud Mount
   if (!m_hasFuse3) {
     setBanner(QStringLiteral("Instala fuse3 antes de cambiar a modo nube."));
+    return;
+  }
+  if (!verifyBisyncFolderPresent(acc)) {
+    acc.lastStatus = QStringLiteral("error");
+    acc.lastSummary = QStringLiteral("No se encuentra la carpeta local para hacer la sincronización final.");
+    emit accountsChanged();
     return;
   }
 
   acc.busy = true;
   acc.busyMode = QStringLiteral("switch-to-mount");
+  resetAccountProgress(acc);
   acc.logLines.clear();
   appendAccountLog(acc, QStringLiteral("Preparando cambio seguro a Modo nube (bajo demanda)…"));
   emit accountsChanged();
 
-  // 1) Check/close open files so nothing writes while we do final sync & clear local copy.
   QStringList stillOpen;
   if (closeOpenProcesses) {
     const QStringList openNames = openProcessesForAccount(id);
@@ -618,7 +905,6 @@ void DriveManager::switchAccountModeSafe(const QString &id, const QString &targe
     }
   }
 
-  // 2) Mandatory final bisync to guarantee every local edit is safely in Google Drive!
   appendAccountLog(acc, QStringLiteral("Ejecutando sincronización final hacia Google Drive…"));
   emit accountsChanged();
 
@@ -628,12 +914,12 @@ void DriveManager::switchAccountModeSafe(const QString &id, const QString &targe
        << QStringLiteral("/usr/bin/rclone") << QStringLiteral("bisync")
        << acc.remote << acc.localPath
        << QStringLiteral("--check-first") << QStringLiteral("--verbose") << QStringLiteral("--fast-list")
+       << QStringLiteral("--exclude") << QLatin1String(kMarkerFileName)
        << QStringLiteral("--stats=1s") << QStringLiteral("--stats-one-line") << QStringLiteral("--stats-log-level=NOTICE");
   for (const QString &pattern : acc.excludes) {
     args << QStringLiteral("--exclude") << pattern;
   }
 
-  resetAccountProgress(acc);
   auto *proc = new QProcess(this);
   proc->setProcessChannelMode(QProcess::MergedChannels);
   m_syncProcs.insert(id, proc);
@@ -671,7 +957,6 @@ void DriveManager::switchAccountModeSafe(const QString &id, const QString &targe
       return;
     }
 
-    // 3) Final bisync succeeded! Safely clear local mirror so rclone mount mounts cleanly without hidden files.
     appendAccountLog(a, QStringLiteral("✓ Cambios asegurados en Google Drive. Liberando copia local…"));
     if (!clearFolderContentsSafely(a.localPath)) {
       a.lastStatus = QStringLiteral("error");
@@ -730,7 +1015,19 @@ void DriveManager::syncAccount(const QString &id, const QString &mode) {
   if (m_accounts[idx].busy) return;
 
   Account &acc = m_accounts[idx];
-  QDir().mkpath(acc.localPath);
+
+  // CRITICAL SAFETY GUARD: Never recreate a missing folder during bisync!
+  if (!verifyBisyncFolderPresent(acc)) {
+    acc.lastStatus = QStringLiteral("error");
+    acc.lastSummary = acc.detectedRenamedName.isEmpty()
+                          ? QStringLiteral("Carpeta local no encontrada (%1). Sincronización abortada por seguridad.").arg(acc.localPath)
+                          : QStringLiteral("La carpeta fue renombrada a '%1'. Usa 'Adoptar nuevo nombre' antes de sincronizar.").arg(acc.detectedRenamedName);
+    appendAccountLog(acc, QStringLiteral("⚠ ") + acc.lastSummary);
+    sendNotification(QStringLiteral("OmaGDrive · %1").arg(acc.name), acc.lastSummary, true);
+    saveConfig();
+    emit accountsChanged();
+    return;
+  }
 
   const QString effectiveMode = (mode == QStringLiteral("dry-run") || mode == QStringLiteral("resync"))
                                     ? mode
@@ -757,6 +1054,7 @@ void DriveManager::syncAccount(const QString &id, const QString &mode) {
        << QStringLiteral("/usr/bin/rclone") << QStringLiteral("bisync")
        << acc.remote << acc.localPath
        << QStringLiteral("--check-first") << QStringLiteral("--verbose") << QStringLiteral("--fast-list")
+       << QStringLiteral("--exclude") << QLatin1String(kMarkerFileName)
        << QStringLiteral("--stats=1s") << QStringLiteral("--stats-one-line") << QStringLiteral("--stats-log-level=NOTICE");
   for (const QString &pattern : acc.excludes) {
     args << QStringLiteral("--exclude") << pattern;
@@ -846,7 +1144,7 @@ void DriveManager::mountAccount(const QString &id) {
   const QString unit = QStringLiteral("omagdrive-mount-%1.service").arg(acc.id);
   runSystemctl({QStringLiteral("--user"), QStringLiteral("start"), unit});
 
-  pollMountCompletion(id, 40); // poll every 300ms up to 12 seconds
+  pollMountCompletion(id, 40);
 }
 
 void DriveManager::pollMountCompletion(const QString &id, int attemptsLeft) {
@@ -927,6 +1225,11 @@ void DriveManager::refreshQuota(const QString &id) {
     if (obj.contains(QStringLiteral("total"))) m_accounts[i].quotaTotal = obj.value(QStringLiteral("total")).toDouble(-1);
     saveConfig();
     emit accountsChanged();
+
+    // Token is freshly validated/refreshed by rclone about; resolve user email if missing
+    if (m_accounts[i].email.isEmpty()) {
+      fetchDriveUserEmail(m_accounts[i].remote, id);
+    }
   });
 
   proc->start(QStringLiteral("/usr/bin/rclone"), {QStringLiteral("about"), remote, QStringLiteral("--json")});
@@ -935,7 +1238,6 @@ void DriveManager::refreshQuota(const QString &id) {
 bool DriveManager::isPathMounted(const QString &path) const {
   QFile f(QStringLiteral("/proc/mounts"));
   if (!f.open(QIODevice::ReadOnly)) return false;
-  // /proc/mounts is a 0-byte virtual file in procfs, so readAll() must be used instead of QTextStream::atEnd().
   const QString content = QString::fromUtf8(f.readAll());
   const QString target = QDir::cleanPath(path);
   for (const QString &line : content.split('\n', Qt::SkipEmptyParts)) {
@@ -972,7 +1274,6 @@ void DriveManager::refreshMountStates() {
 void DriveManager::ensureFileManagerBookmark() const {
   const QString uri = QStringLiteral("file://") + QDir::cleanPath(m_rootDir);
 
-  // 1) Omarchy Folio sidebar bookmark (~/.config/folio/bookmarks.json)
   const QString folioPath = QDir::homePath() + QStringLiteral("/.config/folio/bookmarks.json");
   if (QFileInfo::exists(folioPath)) {
     QFile f(folioPath);
@@ -1003,7 +1304,6 @@ void DriveManager::ensureFileManagerBookmark() const {
     }
   }
 
-  // 2) GTK file dialogs / Nautilus bookmark (~/.config/gtk-3.0/bookmarks)
   const QString gtkPath = QDir::homePath() + QStringLiteral("/.config/gtk-3.0/bookmarks");
   const QString gtkLine = uri + QStringLiteral(" OmaGDrive");
   QString content;
@@ -1069,7 +1369,10 @@ void DriveManager::removeFileManagerBookmark() const {
 void DriveManager::openAccountFolder(const QString &id) {
   const int idx = findAccountIndex(id);
   if (idx < 0) return;
-  QDir().mkpath(m_accounts[idx].localPath);
+  if (!QFileInfo::exists(m_accounts[idx].localPath)) {
+    scanFolderIntegrity();
+    return;
+  }
   QProcess::startDetached(QStringLiteral("xdg-open"), {m_accounts[idx].localPath});
 }
 
@@ -1094,8 +1397,6 @@ void DriveManager::parseRcloneProgressLine(Account &acc, const QString &line) {
   clean = clean.trimmed();
   if (clean.isEmpty()) return;
 
-  // Match rclone --stats-one-line format:
-  // "488.281 KiB / 488.281 KiB, 100%, 0 B/s, ETA -"
   static const QRegularExpression statsRe(
     QStringLiteral(R"(^([0-9.]+\s*[A-Za-z]+)\s*/\s*([0-9.]+\s*[A-Za-z]+),\s*(\d+)%(?:,\s*([^,]+))?(?:,\s*ETA\s*(.+))?$)")
   );
@@ -1109,7 +1410,6 @@ void DriveManager::parseRcloneProgressLine(Account &acc, const QString &line) {
     return;
   }
 
-  // Capture current file name from transfer log lines (e.g. "path/file.md: Copied (new)")
   static const QRegularExpression fileRe(QStringLiteral(R"(^(.+?):\s+(Copied|Updated|Deleted|Moved)\b)"));
   const auto fm = fileRe.match(clean);
   if (fm.hasMatch()) {
@@ -1145,24 +1445,35 @@ void DriveManager::syncSystemdUnitsFor(const Account &acc) {
     runSystemctl({QStringLiteral("--user"), QStringLiteral("disable"), QStringLiteral("--now"), mountSvc});
     QFile::remove(systemdUserDir() + QStringLiteral("/") + mountSvc);
 
-    QStringList execArgs;
-    execArgs << QStringLiteral("/usr/bin/flock -n /tmp/omagdrive-%1.lock").arg(acc.id)
-             << QStringLiteral("/usr/bin/rclone bisync \"%1\" \"%2\" --check-first --verbose --fast-list").arg(acc.remote, acc.localPath);
+    auto sq = [](QString s) {
+      s.replace(QStringLiteral("'"), QStringLiteral("'\\''"));
+      return QStringLiteral("'") + s + QStringLiteral("'");
+    };
+
+    QString innerCmd = QStringLiteral("if [ ! -d %1 ] || [ ! -f %2 ]; then notify-send -a OmaGDrive -u critical %3 %4; exit 98; fi; ")
+                           .arg(sq(acc.localPath),
+                                sq(QDir(acc.localPath).filePath(QLatin1String(kMarkerFileName))),
+                                sq(QStringLiteral("OmaGDrive · %1").arg(acc.name)),
+                                sq(QStringLiteral("Carpeta renombrada o movida. Abre OmaGDrive para actualizar la ruta.")));
+
+    innerCmd += QStringLiteral("exec /usr/bin/flock -n /tmp/omagdrive-%1.lock /usr/bin/rclone bisync %2 %3 --check-first --verbose --fast-list --exclude %4")
+                    .arg(acc.id, sq(acc.remote), sq(acc.localPath), sq(QLatin1String(kMarkerFileName)));
     for (const QString &ex : acc.excludes) {
-      QString escaped = ex;
-      escaped.replace(QStringLiteral("\""), QStringLiteral("\\\""));
-      execArgs << QStringLiteral("--exclude \"%1\"").arg(escaped);
+      innerCmd += QStringLiteral(" --exclude %1").arg(sq(ex));
     }
 
     QFile sf(systemdUserDir() + QStringLiteral("/") + bisyncSvc);
     if (sf.open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate)) {
       QTextStream out(&sf);
+      QString systemdEscaped = innerCmd;
+      systemdEscaped.replace(QStringLiteral("\\"), QStringLiteral("\\\\"));
+      systemdEscaped.replace(QStringLiteral("\""), QStringLiteral("\\\""));
       out << "[Unit]\n"
           << "Description=OmaGDrive Bisync (" << acc.name << ")\n"
           << "After=network-online.target\n\n"
           << "[Service]\n"
           << "Type=oneshot\n"
-          << "ExecStart=" << execArgs.join(' ') << "\n";
+          << "ExecStart=/usr/bin/bash -c \"" << systemdEscaped << "\"\n";
     }
 
     const QString calendar = (acc.intervalMinutes >= 60)
@@ -1236,7 +1547,6 @@ int DriveManager::runCliUninstall(bool force) {
   QTextStream out(stdout);
   out << "=== Desinstalación segura de OmaGDrive ===\n";
 
-  // Step 1: Guarantee EVERY account's pending changes are uploaded to Google Drive first!
   for (const auto &acc : m_accounts) {
     out << "\n-> Asegurando cuenta '" << acc.name << "' (" << acc.mode << ")...\n";
     out.flush();
@@ -1282,7 +1592,6 @@ int DriveManager::runCliUninstall(bool force) {
     removeSystemdUnitsFor(acc.id);
   }
 
-  // Step 2: Clean up any leftover omagdrive-* systemd user units
   QDir sdDir(systemdUserDir());
   const QStringList leftoverUnits = sdDir.entryList({QStringLiteral("omagdrive-*")}, QDir::Files);
   for (const QString &u : leftoverUnits) {
@@ -1291,7 +1600,6 @@ int DriveManager::runCliUninstall(bool force) {
   }
   runSystemctl({QStringLiteral("--user"), QStringLiteral("daemon-reload")});
 
-  // Step 3: Remove installed app files, launcher entry, icons, config & bar plugin
   const QString home = QDir::homePath();
   const QStringList filesToRemove = {
     home + QStringLiteral("/.local/bin/omagdrive"),
@@ -1336,6 +1644,7 @@ void DriveManager::loadConfig() {
     Account acc;
     acc.id = o.value(QStringLiteral("id")).toString();
     acc.name = o.value(QStringLiteral("name")).toString();
+    acc.email = o.value(QStringLiteral("email")).toString();
     acc.remote = o.value(QStringLiteral("remote")).toString();
     acc.localPath = o.value(QStringLiteral("localPath")).toString();
     acc.mode = o.value(QStringLiteral("mode")).toString(QStringLiteral("bisync"));
@@ -1366,6 +1675,7 @@ void DriveManager::saveConfig() const {
     QJsonObject o;
     o.insert(QStringLiteral("id"), acc.id);
     o.insert(QStringLiteral("name"), acc.name);
+    o.insert(QStringLiteral("email"), acc.email);
     o.insert(QStringLiteral("remote"), acc.remote);
     o.insert(QStringLiteral("localPath"), acc.localPath);
     o.insert(QStringLiteral("mode"), acc.mode);

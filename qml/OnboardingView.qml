@@ -8,14 +8,24 @@ ScrollView {
   contentWidth: availableWidth
 
   property string selectedRemote: Drive.existingRemotes.length > 0 ? Drive.existingRemotes[0] : ""
+  property string detectedEmail: ""
   property string newRemoteName: "gdrive"
-  property string accountName: "Personal"
+  property string accountName: ""
   property string selectedMode: "bisync" // "bisync" | "mount"
   property int selectedInterval: 5
   property bool autoSyncEnabled: true
   property bool useCustomPath: false
   property string customPath: ""
   property string errorMessage: ""
+
+  Component.onCompleted: {
+    if (selectedRemote !== "") Drive.lookupRemoteEmail(selectedRemote)
+  }
+
+  onSelectedRemoteChanged: {
+    detectedEmail = ""
+    if (selectedRemote !== "") Drive.lookupRemoteEmail(selectedRemote)
+  }
 
   Connections {
     target: Drive
@@ -30,6 +40,12 @@ ScrollView {
         root.errorMessage = ""
       } else {
         root.errorMessage = message
+      }
+    }
+    function onRemoteEmailResolved(remoteName, email) {
+      if (remoteName === root.selectedRemote) {
+        root.detectedEmail = email
+        if (root.accountName.trim() === "") root.accountName = email
       }
     }
   }
@@ -314,19 +330,23 @@ ScrollView {
           spacing: 10
 
           ColumnLayout {
-            Layout.preferredWidth: 200
+            Layout.preferredWidth: 220
             spacing: 4
-            Text {
-              text: "Nombre de esta cuenta"
-              color: Theme.muted
-              font.family: Theme.fontFamily
-              font.pixelSize: 11
+            RowLayout {
+              Layout.fillWidth: true
+              Text {
+                text: "Nombre de la carpeta (requerido)"
+                color: Theme.muted
+                font.family: Theme.fontFamily
+                font.pixelSize: 11
+                Layout.fillWidth: true
+              }
             }
             TextField {
               id: accNameField
               Layout.fillWidth: true
               text: root.accountName
-              placeholderText: "Personal"
+              placeholderText: root.detectedEmail !== "" ? root.detectedEmail : "Ej. Personal, Trabajo o tu correo"
               onTextChanged: root.accountName = text
               color: Theme.foreground
               font.family: Theme.fontFamily
@@ -337,6 +357,15 @@ ScrollView {
                 border.width: 1
                 border.color: accNameField.activeFocus ? Theme.accent : Theme.border
               }
+            }
+            Text {
+              visible: root.detectedEmail !== ""
+              text: "Cuenta Google: " + root.detectedEmail
+              color: Theme.accent
+              font.family: Theme.monoFamily
+              font.pixelSize: 10
+              elide: Text.ElideRight
+              Layout.fillWidth: true
             }
           }
 
@@ -588,7 +617,7 @@ ScrollView {
 
       Button {
         text: "Guardar y activar cuenta"
-        enabled: Drive.hasRclone && root.selectedRemote !== "" && (root.selectedMode !== "mount" || Drive.hasFuse3)
+        enabled: Drive.hasRclone && root.selectedRemote !== "" && root.accountName.trim() !== "" && (root.selectedMode !== "mount" || Drive.hasFuse3)
         font.family: Theme.fontFamily
         font.pixelSize: 13
         font.bold: true
@@ -601,6 +630,10 @@ ScrollView {
             root.errorMessage = "Primero conecta o selecciona una cuenta de Google Drive."
             return
           }
+          if (root.accountName.trim() === "") {
+            root.errorMessage = "Elige un nombre para la carpeta de esta cuenta."
+            return
+          }
           var dest = root.useCustomPath ? root.customPath : Drive.suggestedLocalPath(root.accountName)
           Drive.addAccount(
             root.accountName,
@@ -609,7 +642,8 @@ ScrollView {
             root.selectedInterval,
             root.autoSyncEnabled,
             dest,
-            true
+            true,
+            root.detectedEmail
           )
         }
         background: Rectangle {

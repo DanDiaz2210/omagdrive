@@ -9,7 +9,8 @@ Dialog {
   width: 500
   padding: 18
 
-  property string accName: "Trabajo"
+  property string accName: ""
+  property string detectedEmail: ""
   property string remoteName: "gdrive-trabajo"
   property string selectedRemote: ""
   property string mode: "bisync"
@@ -18,7 +19,8 @@ Dialog {
   property string errorText: ""
 
   function openFresh() {
-    accName = "Cuenta " + (Drive.accountCount + 1)
+    accName = ""
+    detectedEmail = ""
     remoteName = "gdrive-" + (Drive.accountCount + 1)
     selectedRemote = ""
     mode = "bisync"
@@ -27,6 +29,11 @@ Dialog {
     errorText = ""
     Drive.refreshEnvironment()
     open()
+  }
+
+  onSelectedRemoteChanged: {
+    detectedEmail = ""
+    if (selectedRemote !== "") Drive.lookupRemoteEmail(selectedRemote)
   }
 
   Connections {
@@ -38,6 +45,13 @@ Dialog {
         dlg.errorText = ""
       } else {
         dlg.errorText = msg
+      }
+    }
+    function onRemoteEmailResolved(rem, email) {
+      if (!dlg.visible) return
+      if (rem === dlg.selectedRemote) {
+        dlg.detectedEmail = email
+        if (dlg.accName.trim() === "") dlg.accName = email
       }
     }
   }
@@ -62,7 +76,7 @@ Dialog {
 
     Text {
       Layout.fillWidth: true
-      text: "Se creará su propia subcarpeta en ~/OmaGDrive/" + dlg.accName
+      text: "Se creará su propia subcarpeta en " + Drive.suggestedLocalPath(dlg.accName)
       color: Theme.muted
       font.family: Theme.monoFamily
       font.pixelSize: 11
@@ -73,7 +87,7 @@ Dialog {
     TextField {
       Layout.fillWidth: true
       text: dlg.accName
-      placeholderText: "Nombre de la cuenta (ej. Trabajo)"
+      placeholderText: dlg.detectedEmail !== "" ? dlg.detectedEmail : "Nombre de la carpeta (ej. Trabajo o tu correo)"
       onTextChanged: dlg.accName = text
       color: Theme.foreground
       font.family: Theme.fontFamily
@@ -84,6 +98,16 @@ Dialog {
         border.width: 1
         border.color: parent.activeFocus ? Theme.accent : Theme.border
       }
+    }
+
+    Text {
+      visible: dlg.detectedEmail !== ""
+      Layout.fillWidth: true
+      text: "Cuenta Google detectada: " + dlg.detectedEmail
+      color: Theme.accent
+      font.family: Theme.monoFamily
+      font.pixelSize: 10
+      elide: Text.ElideRight
     }
 
     // Existing remote chips if any
@@ -278,12 +302,12 @@ Dialog {
 
       Button {
         text: "Agregar cuenta"
-        enabled: dlg.selectedRemote !== "" && (dlg.mode !== "mount" || Drive.hasFuse3)
+        enabled: dlg.selectedRemote !== "" && dlg.accName.trim() !== "" && (dlg.mode !== "mount" || Drive.hasFuse3)
         font.family: Theme.fontFamily
         font.pixelSize: 12
         font.bold: true
         onClicked: {
-          Drive.addAccount(dlg.accName, dlg.selectedRemote, dlg.mode, dlg.intervalMinutes, dlg.autoEnabled, "", true)
+          Drive.addAccount(dlg.accName, dlg.selectedRemote, dlg.mode, dlg.intervalMinutes, dlg.autoEnabled, "", true, dlg.detectedEmail)
           dlg.close()
         }
         background: Rectangle {

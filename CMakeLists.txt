@@ -5,7 +5,7 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
 
-find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2)
+find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Network Qml Quick QuickControls2)
 
 qt_standard_project_setup(REQUIRES 6.5)
 if(COMMAND qt_policy)
@@ -34,6 +34,7 @@ qt_add_qml_module(omagdrive
 target_link_libraries(omagdrive PRIVATE
   Qt6::Core
   Qt6::Gui
+  Qt6::Network
   Qt6::Qml
   Qt6::Quick
   Qt6::QuickControls2

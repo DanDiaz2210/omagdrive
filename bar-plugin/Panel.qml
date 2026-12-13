@@ -278,9 +278,11 @@ Item {
 
     var lock = "/tmp/omagdrive-" + acc.id + ".lock"
     var extra = m === "dry-run" ? " --dry-run" : (m === "resync" ? " --resync" : "")
-    var cmd = "/usr/bin/flock -E 99 -n " + shellSingleQuote(lock)
+    var marker = String(acc.localPath || "") + "/.omagdrive-id"
+    var cmd = "if [ ! -d " + shellSingleQuote(acc.localPath) + " ] || [ ! -f " + shellSingleQuote(marker) + " ]; then exit 98; fi; "
+      + "/usr/bin/flock -E 99 -n " + shellSingleQuote(lock)
       + " /usr/bin/rclone bisync " + shellSingleQuote(acc.remote) + " " + shellSingleQuote(acc.localPath)
-      + " --check-first --verbose --fast-list" + extra
+      + " --check-first --verbose --fast-list --exclude '.omagdrive-id'" + extra
     if (Array.isArray(acc.excludes)) {
       for (var i = 0; i < acc.excludes.length; i++) {
         cmd += " --exclude " + shellSingleQuote(acc.excludes[i])
@@ -440,6 +442,10 @@ Item {
           root.sendNotification("OmaGDrive · " + label, root.liveSummary, false)
           if (root.popupOpen) root.refreshAccountRuntime()
         }
+      } else if (code === 98) {
+        root.liveSummary = "Carpeta renombrada o movida. Abre OmaGDrive para actualizar."
+        root.appendLog("⚠ Carpeta no encontrada. Sincronización detenida por seguridad.")
+        root.sendNotification("OmaGDrive · " + label, "La carpeta fue renombrada o movida. Abre OmaGDrive para actualizar la ruta.", true)
       } else if (code === 99) {
         root.liveSummary = "Ya hay una sincronización en curso"
         root.appendLog("Aviso: otra sincronización está activa.")
@@ -653,6 +659,16 @@ Item {
             font.family: root.fontName
             font.pixelSize: Style.font.subtitle
             font.bold: true
+            elide: Text.ElideRight
+            width: parent.width
+          }
+
+          Text {
+            visible: !!root.currentAccount && String(root.currentAccount.email || "") !== ""
+            text: root.currentAccount ? String(root.currentAccount.email || "") : ""
+            color: Commons.Color.accent
+            font.family: root.fontName
+            font.pixelSize: Style.font.caption
             elide: Text.ElideRight
             width: parent.width
           }

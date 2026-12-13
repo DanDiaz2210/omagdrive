@@ -130,7 +130,7 @@ ApplicationWindow {
             readonly property bool selected: modelData.id === Drive.selectedAccountId
 
             width: ListView.view.width
-            height: 54
+            height: modelData.email !== "" ? 62 : 54
             radius: 8
             color: selected
               ? Theme.surfaceHover
@@ -151,7 +151,7 @@ ApplicationWindow {
                 radius: 4
                 color: modelData.busy
                   ? Theme.accent
-                  : (modelData.lastStatus === "error"
+                  : ((modelData.lastStatus === "error" || modelData.folderMissing)
                     ? Theme.red
                     : (modelData.mode === "mount"
                       ? (modelData.mounted ? Theme.green : Theme.muted)
@@ -160,7 +160,7 @@ ApplicationWindow {
 
               ColumnLayout {
                 Layout.fillWidth: true
-                spacing: 2
+                spacing: 1
 
                 Text {
                   Layout.fillWidth: true
@@ -173,11 +173,23 @@ ApplicationWindow {
                 }
 
                 Text {
+                  visible: modelData.email !== ""
                   Layout.fillWidth: true
-                  text: modelData.mode === "mount"
-                    ? (modelData.mounted ? "Nube · Montado" : "Nube · Desmontado")
-                    : (modelData.busy ? "Sincronizando…" : "Copia local")
+                  text: modelData.email
                   color: Theme.muted
+                  font.family: Theme.monoFamily
+                  font.pixelSize: 10
+                  elide: Text.ElideRight
+                }
+
+                Text {
+                  Layout.fillWidth: true
+                  text: modelData.folderMissing
+                    ? "Carpeta renombrada / faltante"
+                    : (modelData.mode === "mount"
+                      ? (modelData.mounted ? "Nube · Montado" : "Nube · Desmontado")
+                      : (modelData.busy ? "Sincronizando…" : "Copia local"))
+                  color: modelData.folderMissing ? Theme.yellow : Theme.muted
                   font.family: Theme.fontFamily
                   font.pixelSize: 11
                   elide: Text.ElideRight

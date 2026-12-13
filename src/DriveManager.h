@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QHash>
+#include <QNetworkAccessManager>
 #include <QObject>
 #include <QProcess>
 #include <QString>
@@ -46,6 +47,7 @@ public:
 
   Q_INVOKABLE void startOAuthConnect(const QString &remoteName);
   Q_INVOKABLE void cancelOAuth();
+  Q_INVOKABLE void lookupRemoteEmail(const QString &remoteName);
 
   Q_INVOKABLE QString suggestedLocalPath(const QString &accountName) const;
   Q_INVOKABLE QString addAccount(
@@ -55,9 +57,15 @@ public:
     int intervalMinutes,
     bool autoEnabled,
     const QString &customLocalPath = QString(),
-    bool runInitialAction = true
+    bool runInitialAction = true,
+    const QString &knownEmail = QString()
   );
   Q_INVOKABLE void removeAccount(const QString &id, bool deleteLocalFiles = false);
+
+  // Safe rename & external rename recovery
+  Q_INVOKABLE QString renameAccount(const QString &id, const QString &newName, bool closeOpenProcesses = true);
+  Q_INVOKABLE QString adoptRenamedFolder(const QString &id);
+  Q_INVOKABLE void scanFolderIntegrity();
 
   // Safe mode transitions with open-file detection, VFS flush, and final sync
   Q_INVOKABLE QStringList openProcessesForAccount(const QString &id) const;
@@ -70,6 +78,7 @@ public:
   Q_INVOKABLE void mountAccount(const QString &id);
   Q_INVOKABLE void unmountAccount(const QString &id);
   Q_INVOKABLE void refreshQuota(const QString &id);
+  Q_INVOKABLE void refreshAccountEmail(const QString &id);
   Q_INVOKABLE void refreshMountStates();
 
   Q_INVOKABLE void openAccountFolder(const QString &id);
@@ -87,12 +96,14 @@ signals:
   void selectedAccountIdChanged();
   void oauthChanged();
   void oauthFinished(bool ok, const QString &remoteName, const QString &message);
+  void remoteEmailResolved(const QString &remoteName, const QString &email);
   void statusBannerChanged();
 
 private:
   struct Account {
     QString id;
     QString name;
+    QString email;
     QString remote;
     QString localPath;
     QString mode = QStringLiteral("bisync"); // "bisync" | "mount"
@@ -106,12 +117,15 @@ private:
     double quotaTotal = -1;
     bool busy = false;
     QString busyMode;
-    int progressPercent = -1; // -1 = indeterminate (listing/checking), 0..100 = determinate transfer
+    int progressPercent = -1;
     QString progressTransferred;
     QString progressSpeed;
     QString progressEta;
     QString progressFile;
     bool mounted = false;
+    bool folderMissing = false;
+    QString detectedRenamedPath;
+    QString detectedRenamedName;
     QStringList logLines;
   };
 
@@ -120,9 +134,12 @@ private:
     QString name;
   };
 
+  static constexpr const char *kMarkerFileName = ".omagdrive-id";
+
   QString configPath() const;
   QString systemdUserDir() const;
   QString slugify(const QString &input) const;
+  QString sanitizeFolderName(const QString &input) const;
   QString sanitizeRemote(const QString &remote) const;
   QString normalizeRemoteWithColon(const QString &remote) const;
   int findAccountIndex(const QString &id) const;
@@ -134,6 +151,13 @@ private:
   void resetAccountProgress(Account &acc);
   void setBanner(const QString &msg);
   void sendNotification(const QString &title, const QString &body, bool critical = false) const;
+
+  void writeFolderMarker(const QString &dirPath, const QString &accountId) const;
+  QString readFolderMarker(const QString &dirPath) const;
+  bool verifyBisyncFolderPresent(Account &acc);
+  QString findRenamedFolderForId(const QString &accountId, const QString &expectedPath) const;
+  QString readRemoteAccessToken(const QString &remoteWithColon) const;
+  void fetchDriveUserEmail(const QString &remoteWithColon, const QString &accountId);
 
   QList<OpenProcInfo> findOpenProcesses(const QString &dirPath) const;
   bool closeProcessesGracefully(const QString &dirPath, QStringList *stillOpenOut = nullptr) const;
@@ -158,6 +182,7 @@ private:
   QString m_selectedAccountId;
   QString m_statusBanner;
 
+  QNetworkAccessManager m_net;
   QProcess *m_oauthProc = nullptr;
   QString m_oauthRemote;
   QString m_oauthStatus;

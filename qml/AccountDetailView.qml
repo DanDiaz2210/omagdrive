@@ -13,6 +13,16 @@ ScrollView {
   property bool showExcludes: false
   property string pendingTargetMode: ""
   property var detectedOpenApps: []
+  property string renameInput: ""
+  property string renameError: ""
+
+  function openRenameDialog() {
+    if (!root.account || root.account.busy) return
+    root.renameInput = root.account.name
+    root.renameError = ""
+    root.detectedOpenApps = Drive.openProcessesForAccount(root.account.id)
+    renameDialog.open()
+  }
 
   function requestModeSwitch(targetMode) {
     if (!root.account || root.account.busy || root.account.mode === targetMode) return
@@ -84,6 +94,43 @@ ScrollView {
               font.bold: true
             }
           }
+
+          Rectangle {
+            height: 22
+            width: renBtnTxt.implicitWidth + 14
+            radius: 6
+            visible: root.account && !root.account.busy && !root.account.folderMissing
+            color: renBtnMouse.containsMouse ? Theme.surfaceHover : Theme.surface
+            border.width: 1
+            border.color: Theme.border
+
+            Text {
+              id: renBtnTxt
+              anchors.centerIn: parent
+              text: "Renombrar"
+              color: Theme.muted
+              font.family: Theme.fontFamily
+              font.pixelSize: 10
+            }
+
+            MouseArea {
+              id: renBtnMouse
+              anchors.fill: parent
+              hoverEnabled: true
+              cursorShape: Qt.PointingHandCursor
+              onClicked: root.openRenameDialog()
+            }
+          }
+        }
+
+        Text {
+          visible: root.account && root.account.email !== ""
+          Layout.fillWidth: true
+          text: root.account ? root.account.email : ""
+          color: Theme.accent
+          font.family: Theme.monoFamily
+          font.pixelSize: 11
+          elide: Text.ElideRight
         }
 
         Text {
@@ -210,6 +257,65 @@ ScrollView {
           contentItem: Text {
             text: parent.text
             color: Theme.foreground
+            font: parent.font
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+          }
+        }
+      }
+    }
+
+    // Smart external-rename / missing-folder protection banner
+    Rectangle {
+      visible: root.account && root.account.folderMissing && !root.account.busy
+      Layout.fillWidth: true
+      implicitHeight: missingRow.implicitHeight + 18
+      radius: 8
+      color: Qt.rgba(Theme.yellow.r, Theme.yellow.g, Theme.yellow.b, 0.14)
+      border.width: 1
+      border.color: Theme.yellow
+
+      RowLayout {
+        id: missingRow
+        anchors.fill: parent
+        anchors.margins: 9
+        spacing: 10
+
+        Text {
+          text: "󰀪"
+          color: Theme.yellow
+          font.family: Theme.monoFamily
+          font.pixelSize: 16
+          Layout.alignment: Qt.AlignTop
+        }
+
+        Text {
+          Layout.fillWidth: true
+          text: root.account && root.account.detectedRenamedName !== ""
+            ? ("Detectamos que renombraste la carpeta a \"" + root.account.detectedRenamedName
+               + "\" desde el explorador. La sincronización se pausó automáticamente para no recrear carpetas vacías ni perder datos.")
+            : ("No se encontró la carpeta local (" + (root.account ? root.account.localPath : "")
+               + "). La sincronización se pausó por seguridad. Si la renombraste fuera de ~/OmaGDrive, devuélvela a su sitio.")
+          color: Theme.foreground
+          font.family: Theme.fontFamily
+          font.pixelSize: 11
+          wrapMode: Text.WordWrap
+        }
+
+        Button {
+          visible: root.account && root.account.detectedRenamedName !== ""
+          text: "Adoptar \"" + (root.account ? root.account.detectedRenamedName : "") + "\""
+          font.family: Theme.fontFamily
+          font.pixelSize: 11
+          font.bold: true
+          onClicked: if (root.account) Drive.adoptRenamedFolder(root.account.id)
+          background: Rectangle {
+            radius: 6
+            color: Theme.accent
+          }
+          contentItem: Text {
+            text: parent.text
+            color: Theme.darkMode ? Theme.surfaceDeep : "#ffffff"
             font: parent.font
             horizontalAlignment: Text.AlignHCenter
             verticalAlignment: Text.AlignVCenter
@@ -902,6 +1008,140 @@ ScrollView {
           contentItem: Text {
             text: parent.text
             color: Theme.foreground
+            font: parent.font
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+          }
+        }
+      }
+    }
+  }
+
+  // Safe account/folder rename dialog
+  Dialog {
+    id: renameDialog
+    modal: true
+    anchors.centerIn: Overlay.overlay
+    width: 440
+    padding: 18
+
+    background: Rectangle {
+      radius: 12
+      color: Theme.background
+      border.width: 1
+      border.color: Theme.border
+    }
+
+    contentItem: ColumnLayout {
+      spacing: 12
+
+      Text {
+        text: "Renombrar carpeta de la cuenta"
+        color: Theme.foreground
+        font.family: Theme.fontFamily
+        font.pixelSize: 15
+        font.bold: true
+      }
+
+      Text {
+        Layout.fillWidth: true
+        text: "OmaGDrive renombrará la carpeta en disco, actualizará el servicio automático y reconstruirá el índice de forma segura sin volver a descargar tus archivos."
+        color: Theme.muted
+        font.family: Theme.fontFamily
+        font.pixelSize: 11
+        wrapMode: Text.WordWrap
+      }
+
+      TextField {
+        Layout.fillWidth: true
+        text: root.renameInput
+        placeholderText: root.account && root.account.email !== "" ? root.account.email : "Nuevo nombre de carpeta"
+        onTextChanged: root.renameInput = text
+        color: Theme.foreground
+        font.family: Theme.fontFamily
+        font.pixelSize: 12
+        background: Rectangle {
+          radius: 6
+          color: Theme.surfaceDeep
+          border.width: 1
+          border.color: parent.activeFocus ? Theme.accent : Theme.border
+        }
+      }
+
+      Button {
+        visible: root.account && root.account.email !== "" && root.renameInput !== root.account.email
+        text: "Usar correo (" + (root.account ? root.account.email : "") + ")"
+        font.family: Theme.fontFamily
+        font.pixelSize: 11
+        onClicked: root.renameInput = root.account.email
+        background: Rectangle {
+          radius: 6
+          color: parent.hovered ? Theme.surfaceHover : Theme.surface
+          border.width: 1
+          border.color: Theme.border
+        }
+        contentItem: Text {
+          text: parent.text
+          color: Theme.accent
+          font: parent.font
+          horizontalAlignment: Text.AlignHCenter
+          verticalAlignment: Text.AlignVCenter
+        }
+      }
+
+      Text {
+        visible: root.renameError !== ""
+        Layout.fillWidth: true
+        text: root.renameError
+        color: Theme.red
+        font.family: Theme.fontFamily
+        font.pixelSize: 11
+        wrapMode: Text.WordWrap
+      }
+
+      RowLayout {
+        Layout.fillWidth: true
+        Item { Layout.fillWidth: true }
+
+        Button {
+          text: "Cancelar"
+          font.family: Theme.fontFamily
+          font.pixelSize: 12
+          onClicked: renameDialog.close()
+          background: Rectangle {
+            radius: 6
+            color: Theme.surface
+            border.width: 1
+            border.color: Theme.border
+          }
+          contentItem: Text {
+            text: parent.text
+            color: Theme.foreground
+            font: parent.font
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+          }
+        }
+
+        Button {
+          text: "Guardar nombre"
+          enabled: root.renameInput.trim() !== ""
+          font.family: Theme.fontFamily
+          font.pixelSize: 12
+          font.bold: true
+          onClicked: {
+            if (!root.account) return
+            var err = Drive.renameAccount(root.account.id, root.renameInput, true)
+            if (err !== "") root.renameError = err
+            else renameDialog.close()
+          }
+          background: Rectangle {
+            radius: 6
+            color: parent.enabled ? Theme.accent : Theme.surface
+          }
+          contentItem: Text {
+            text: parent.text
+            color: Theme.darkMode ? Theme.surfaceDeep : "#ffffff"
             font: parent.font
             horizontalAlignment: Text.AlignHCenter
             verticalAlignment: Text.AlignVCenter
