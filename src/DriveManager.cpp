@@ -2038,28 +2038,64 @@ void DriveManager::ensureBarPluginInstalled() const {
   }
 
   if ((firstInstall || !QFileInfo::exists(enabledMarker)) && !alreadyInShell) {
-    QString omarchyBin = QStandardPaths::findExecutable(QStringLiteral("omarchy"));
-    if (omarchyBin.isEmpty() && QFileInfo::exists(QStringLiteral("/usr/share/omarchy/bin/omarchy"))) {
-      omarchyBin = QStringLiteral("/usr/share/omarchy/bin/omarchy");
-    } else if (omarchyBin.isEmpty() && QFileInfo::exists(home + QStringLiteral("/.local/share/omarchy/bin/omarchy"))) {
-      omarchyBin = home + QStringLiteral("/.local/share/omarchy/bin/omarchy");
+    QString omarchyRoot = qEnvironmentVariable("OMARCHY_PATH");
+    if (omarchyRoot.isEmpty()) {
+      if (QFileInfo::exists(QStringLiteral("/usr/share/omarchy/bin/omarchy"))) {
+        omarchyRoot = QStringLiteral("/usr/share/omarchy");
+      } else if (QFileInfo::exists(home + QStringLiteral("/.local/share/omarchy/bin/omarchy"))) {
+        omarchyRoot = home + QStringLiteral("/.local/share/omarchy");
+      }
     }
-    if (!omarchyBin.isEmpty()) {
-      QProcess p;
-      p.start(omarchyBin, {
+
+    QString omarchyBin = QStandardPaths::findExecutable(QStringLiteral("omarchy"));
+    if (omarchyBin.isEmpty() && !omarchyRoot.isEmpty()) {
+      omarchyBin = omarchyRoot + QStringLiteral("/bin/omarchy");
+    }
+    QString omarchyShellBin = QStandardPaths::findExecutable(QStringLiteral("omarchy-shell"));
+    if (omarchyShellBin.isEmpty() && !omarchyRoot.isEmpty()
+        && QFileInfo::exists(omarchyRoot + QStringLiteral("/bin/omarchy-shell"))) {
+      omarchyShellBin = omarchyRoot + QStringLiteral("/bin/omarchy-shell");
+    }
+
+    if (!omarchyBin.isEmpty() && QFileInfo::exists(omarchyBin)) {
+      QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+      if (!omarchyRoot.isEmpty()) {
+        env.insert(QStringLiteral("OMARCHY_PATH"), omarchyRoot);
+        const QString omarchyBinDir = omarchyRoot + QStringLiteral("/bin");
+        const QString curPath = env.value(QStringLiteral("PATH"));
+        if (!curPath.contains(omarchyBinDir)) {
+          env.insert(QStringLiteral("PATH"), omarchyBinDir + QStringLiteral(":") + curPath);
+        }
+      }
+
+      // Force Omarchy shell to discover the newly written plugin folder before enabling it
+      if (!omarchyShellBin.isEmpty()) {
+        QProcess rescan;
+        rescan.setProcessEnvironment(env);
+        rescan.start(omarchyShellBin, {QStringLiteral("shell"), QStringLiteral("rescanPlugins")});
+        rescan.waitForFinished(4000);
+        QThread::msleep(150);
+      }
+
+      auto tryEnable = [&](const QStringList &args) -> bool {
+        QProcess p;
+        p.setProcessEnvironment(env);
+        p.start(omarchyBin, args);
+        return p.waitForFinished(5000) && p.exitCode() == 0;
+      };
+
+      bool enabledOk = tryEnable({
         QStringLiteral("plugin"), QStringLiteral("enable"),
         QStringLiteral("dandiaz2210.omagdrive"),
         QStringLiteral("--after"), QStringLiteral("omarchy.tray")
       });
-      bool enabledOk = p.waitForFinished(5000) && p.exitCode() == 0;
       if (!enabledOk) {
-        QProcess fallback;
-        fallback.start(omarchyBin, {
+        QThread::msleep(300);
+        enabledOk = tryEnable({
           QStringLiteral("plugin"), QStringLiteral("enable"),
           QStringLiteral("dandiaz2210.omagdrive"),
           QStringLiteral("--section"), QStringLiteral("right")
         });
-        enabledOk = fallback.waitForFinished(5000) && fallback.exitCode() == 0;
       }
       if (enabledOk) {
         QDir().mkpath(QFileInfo(enabledMarker).absolutePath());
