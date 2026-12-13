@@ -1889,9 +1889,21 @@ int DriveManager::runCliUninstall(bool force) {
   removeFileManagerBookmark();
 
   const QString pluginDir = home + QStringLiteral("/.config/omarchy/plugins/dandiaz2210.omagdrive");
+  const QString omarchyBin = QStandardPaths::findExecutable(QStringLiteral("omarchy"));
+  if (!omarchyBin.isEmpty()) {
+    QProcess disableProc;
+    disableProc.start(omarchyBin, {QStringLiteral("plugin"), QStringLiteral("disable"), QStringLiteral("dandiaz2210.omagdrive")});
+    disableProc.waitForFinished(5000);
+  }
   if (QFileInfo::exists(pluginDir)) {
     QDir(pluginDir).removeRecursively();
     out << "✓ Eliminado plugin de barra: " << pluginDir << "\n";
+  }
+
+  const QString sharedDir = home + QStringLiteral("/.local/share/omagdrive");
+  if (QFileInfo::exists(sharedDir)) {
+    QDir(sharedDir).removeRecursively();
+    out << "✓ Eliminados recursos compartidos: " << sharedDir << "\n";
   }
 
   const QString folioPluginDir = home + QStringLiteral("/.local/share/folio/plugins/omagdrive");
@@ -1901,8 +1913,74 @@ int DriveManager::runCliUninstall(bool force) {
   }
 
   out << "\n✓ OmaGDrive desinstalado de forma segura.\n";
-  out << "  Tus carpetas locales (~/OmaGDrive y ~/GDRIVE_SYNC) y tus remotos de rclone se conservaron intactos.\n";
+  out << "  Tus carpetas locales (~/OmaGDrive) y tus remotos de rclone se conservaron intactos.\n";
   return 0;
+}
+
+void DriveManager::ensureBarPluginInstalled() const {
+  const QString home = QDir::homePath();
+  const QString omarchyCfgDir = home + QStringLiteral("/.config/omarchy");
+  if (!QFileInfo::exists(omarchyCfgDir)) return;
+
+  const QString appDir = QCoreApplication::applicationDirPath();
+  const QStringList candidates = {
+    QDir::cleanPath(appDir + QStringLiteral("/../share/omagdrive/bar-plugin")),
+    QStringLiteral("/usr/share/omagdrive/bar-plugin"),
+    QDir::cleanPath(appDir + QStringLiteral("/../bar-plugin"))
+  };
+
+  QString srcDir;
+  for (const QString &cand : candidates) {
+    if (QFileInfo::exists(cand + QStringLiteral("/manifest.json"))
+        && QFileInfo::exists(cand + QStringLiteral("/Panel.qml"))) {
+      srcDir = cand;
+      break;
+    }
+  }
+  if (srcDir.isEmpty()) return;
+
+  const QString dstDir = omarchyCfgDir + QStringLiteral("/plugins/dandiaz2210.omagdrive");
+  const bool firstInstall = !QFileInfo::exists(dstDir + QStringLiteral("/manifest.json"));
+  QDir().mkpath(dstDir);
+
+  const QStringList files = {QStringLiteral("manifest.json"), QStringLiteral("Panel.qml")};
+  for (const QString &fname : files) {
+    QFile in(srcDir + QStringLiteral("/") + fname);
+    if (!in.open(QIODevice::ReadOnly)) continue;
+    const QByteArray newBytes = in.readAll();
+
+    const QString dstFile = dstDir + QStringLiteral("/") + fname;
+    QFile cur(dstFile);
+    if (cur.open(QIODevice::ReadOnly) && cur.readAll() == newBytes) {
+      continue;
+    }
+    QSaveFile out(dstFile);
+    if (out.open(QIODevice::WriteOnly)) {
+      out.write(newBytes);
+      out.commit();
+    }
+  }
+
+  if (firstInstall) {
+    const QString omarchyBin = QStandardPaths::findExecutable(QStringLiteral("omarchy"));
+    if (!omarchyBin.isEmpty()) {
+      QProcess p;
+      p.start(omarchyBin, {
+        QStringLiteral("plugin"), QStringLiteral("enable"),
+        QStringLiteral("dandiaz2210.omagdrive"),
+        QStringLiteral("--after"), QStringLiteral("omarchy.tray")
+      });
+      if (!p.waitForFinished(5000) || p.exitCode() != 0) {
+        QProcess fallback;
+        fallback.start(omarchyBin, {
+          QStringLiteral("plugin"), QStringLiteral("enable"),
+          QStringLiteral("dandiaz2210.omagdrive"),
+          QStringLiteral("--section"), QStringLiteral("right")
+        });
+        fallback.waitForFinished(5000);
+      }
+    }
+  }
 }
 
 void DriveManager::loadConfig() {

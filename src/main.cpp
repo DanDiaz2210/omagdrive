@@ -68,6 +68,7 @@ int main(int argc, char *argv[]) {
 
   ThemeManager theme;
   DriveManager drive;
+  drive.ensureBarPluginInstalled();
 
   QQmlApplicationEngine engine;
   engine.rootContext()->setContextProperty(QStringLiteral("Theme"), &theme);

@@ -102,6 +102,7 @@ public:
   Q_INVOKABLE QString formatRelativeTime(double timestampMs) const;
 
   // Safe CLI helpers (used by systemd timers & terminal)
+  void ensureBarPluginInstalled() const;
   int runCliSync(const QString &id, const QString &mode = QStringLiteral("bisync"), bool notifyOnSuccess = false);
   int runCliUninstall(bool force = false);
 

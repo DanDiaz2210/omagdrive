@@ -44,5 +44,6 @@ target_link_libraries(omagdrive PRIVATE
 install(TARGETS omagdrive RUNTIME DESTINATION bin)
 install(FILES packaging/omagdrive.desktop DESTINATION share/applications)
 install(FILES packaging/omagdrive.svg DESTINATION share/icons/hicolor/scalable/apps)
+install(FILES bar-plugin/manifest.json bar-plugin/Panel.qml DESTINATION share/omagdrive/bar-plugin)
 install(FILES folio-plugin/manifest.json folio-plugin/omagdrive.svg DESTINATION share/folio/plugins/omagdrive)
 install(PROGRAMS folio-plugin/status folio-plugin/sync-action DESTINATION share/folio/plugins/omagdrive)
