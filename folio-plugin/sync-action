@@ -1,0 +1,22 @@
+#!/bin/sh
+# Sync the OmaGDrive account owning the selected path (or all bisync accounts)
+target="${1:-}"
+cfg="$HOME/.config/omagdrive/accounts.json"
+bin="$HOME/.local/bin/omagdrive"
+command -v omagdrive >/dev/null 2>&1 && bin="$(command -v omagdrive)"
+
+[ -f "$cfg" ] || exit 0
+[ -x "$bin" ] || exit 0
+
+if command -v jq >/dev/null 2>&1; then
+  matched=""
+  if [ -n "$target" ]; then
+    matched=$(jq -r --arg t "$target" '.accounts[] | select(.mode == "bisync" and ($t == .localPath or ($t | startswith(.localPath + "/")))) | .id' "$cfg" | head -n 1)
+  fi
+  if [ -n "$matched" ]; then
+    exec "$bin" --sync "$matched" --notify
+  fi
+  for id in $(jq -r '.accounts[] | select(.mode == "bisync") | .id' "$cfg"); do
+    "$bin" --sync "$id" --notify
+  done
+fi

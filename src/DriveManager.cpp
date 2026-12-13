@@ -1319,31 +1319,24 @@ void DriveManager::refreshMountStates() {
 void DriveManager::ensureFileManagerBookmark() const {
   const QString uri = QStringLiteral("file://") + QDir::cleanPath(m_rootDir);
 
+  // If the native Folio plugin (~/.config/folio/plugins/omagdrive) is installed,
+  // remove any plain bookmark from bookmarks.json so OmaGDrive appears once with its custom icon.
+  const QString folioPluginDir = QDir::homePath() + QStringLiteral("/.config/folio/plugins/omagdrive");
   const QString folioPath = QDir::homePath() + QStringLiteral("/.config/folio/bookmarks.json");
-  if (QFileInfo::exists(folioPath)) {
+  if (QFileInfo::exists(folioPluginDir) && QFileInfo::exists(folioPath)) {
     QFile f(folioPath);
     if (f.open(QIODevice::ReadOnly | QIODevice::Text)) {
       const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
       f.close();
       if (doc.isArray()) {
-        QJsonArray arr = doc.array();
-        bool exists = false;
-        for (const QJsonValue &v : arr) {
-          if (v.toObject().value(QStringLiteral("uri")).toString() == uri) {
-            exists = true;
-            break;
-          }
+        QJsonArray next;
+        for (const QJsonValue &v : doc.array()) {
+          if (v.toObject().value(QStringLiteral("uri")).toString() != uri) next.append(v);
         }
-        if (!exists) {
-          QJsonObject item;
-          item.insert(QStringLiteral("label"), QStringLiteral("OmaGDrive"));
-          item.insert(QStringLiteral("uri"), uri);
-          arr.append(item);
-          QSaveFile out(folioPath);
-          if (out.open(QIODevice::WriteOnly | QIODevice::Text)) {
-            out.write(QJsonDocument(arr).toJson(QJsonDocument::Indented));
-            out.commit();
-          }
+        QSaveFile out(folioPath);
+        if (out.open(QIODevice::WriteOnly | QIODevice::Text)) {
+          out.write(QJsonDocument(next).toJson(QJsonDocument::Indented));
+          out.commit();
         }
       }
     }
@@ -1713,6 +1706,12 @@ int DriveManager::runCliUninstall(bool force) {
   if (QFileInfo::exists(pluginDir)) {
     QDir(pluginDir).removeRecursively();
     out << "✓ Eliminado plugin de barra: " << pluginDir << "\n";
+  }
+
+  const QString folioPluginDir = home + QStringLiteral("/.config/folio/plugins/omagdrive");
+  if (QFileInfo::exists(folioPluginDir)) {
+    QDir(folioPluginDir).removeRecursively();
+    out << "✓ Eliminado plugin de Folio: " << folioPluginDir << "\n";
   }
 
   out << "\n✓ OmaGDrive desinstalado de forma segura.\n";

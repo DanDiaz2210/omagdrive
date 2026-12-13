@@ -1,0 +1,16 @@
+#!/bin/sh
+if [ ! -d "$HOME/OmaGDrive" ]; then
+  echo '{}'
+  exit 0
+fi
+
+state="idle"
+for f in /tmp/omagdrive-*.lock; do
+  [ -e "$f" ] || continue
+  if ! /usr/bin/flock -s -n "$f" true 2>/dev/null; then
+    state="syncing"
+    break
+  fi
+done
+
+printf '{"places": [{"path": "~/OmaGDrive", "icon": "omagdrive.svg"}], "actions": ["sync"], "state": "%s"}\n' "$state"

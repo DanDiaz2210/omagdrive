@@ -31,6 +31,6 @@ rm -f \
   "$HOME/.local/share/applications/omagdrive.desktop" \
   "$HOME/.local/share/icons/hicolor/scalable/apps/omagdrive.svg" \
   "$HOME/.local/share/icons/hicolor/256x256/apps/omagdrive.png"
-rm -rf "$HOME/.config/omagdrive" "$HOME/.config/omarchy/plugins/dandiaz2210.omagdrive"
+rm -rf "$HOME/.config/omagdrive" "$HOME/.config/omarchy/plugins/dandiaz2210.omagdrive" "$HOME/.config/folio/plugins/omagdrive"
 
 echo "✓ OmaGDrive eliminado. Tus carpetas locales y remotos de rclone se conservaron intactos."

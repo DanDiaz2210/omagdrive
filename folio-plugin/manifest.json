@@ -1,0 +1,13 @@
+{
+  "folio": 1,
+  "poll": { "command": ["./status"] },
+  "actions": [
+    {
+      "id": "sync",
+      "label": "Sincronizar con OmaGDrive",
+      "command": ["./sync-action"],
+      "under": ["~/OmaGDrive/"],
+      "busy": "Sincronizando con Google Drive…"
+    }
+  ]
+}
