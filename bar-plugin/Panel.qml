@@ -297,6 +297,7 @@ Item {
       clockTick += 1
       cfgFile.reload()
       refreshAccountRuntime()
+      if (!localSyncing && !lockProbe.running) lockProbe.running = true
     } else {
       resyncConfirmArmed = false
       resyncConfirmTimer.stop()
@@ -352,18 +353,22 @@ Item {
 
   Process {
     id: lockProbe
+    property bool sawOutput: false
+    onRunningChanged: if (running) sawOutput = false
     command: [
       "bash", "-c",
-      "busy=free; for f in /tmp/omagdrive-*.lock; do [ -e \"$f\" ] || continue; if ! /usr/bin/flock -n \"$f\" true 2>/dev/null; then busy=busy; break; fi; done; echo $busy"
+      "busy=free; for f in /tmp/omagdrive-*.lock; do [ -e \"$f\" ] || continue; if ! /usr/bin/flock -s -n \"$f\" true 2>/dev/null; then busy=busy; break; fi; done; echo $busy"
     ]
     stdout: SplitParser {
       onRead: function(line) {
+        lockProbe.sawOutput = true
         var wasExt = root.externalSyncing
         var nowBusy = String(line || "").trim() === "busy"
         root.externalSyncing = nowBusy
         if (wasExt && !nowBusy) cfgFile.reload()
       }
     }
+    onExited: if (!sawOutput) root.externalSyncing = false
   }
 
   Process {
