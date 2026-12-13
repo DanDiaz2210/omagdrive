@@ -251,7 +251,8 @@ QString DriveManager::readFolderMarker(const QString &dirPath) const {
 QString DriveManager::findRenamedFolderForId(const QString &accountId, const QString &expectedPath) const {
   if (accountId.isEmpty()) return {};
   const QString cleanExpected = QDir::cleanPath(expectedPath);
-  QDir root(m_rootDir);
+  const QString parentPath = QFileInfo(cleanExpected).absolutePath();
+  QDir root(parentPath.isEmpty() ? m_rootDir : parentPath);
   const QFileInfoList subdirs = root.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot);
   for (const QFileInfo &entry : subdirs) {
     const QString candidate = QDir::cleanPath(entry.absoluteFilePath());
@@ -843,9 +844,36 @@ void DriveManager::cancelOAuth() {
 }
 
 QString DriveManager::suggestedLocalPath(const QString &accountName) const {
-  QString clean = sanitizeFolderName(accountName);
-  if (clean.isEmpty()) clean = QStringLiteral("MiDrive");
-  return m_rootDir + QStringLiteral("/") + clean;
+  return resolveAccountPath(QString(), accountName);
+}
+
+QString DriveManager::resolveAccountPath(const QString &baseLocation, const QString &accountName) const {
+  const QString cleanAcc = sanitizeFolderName(accountName);
+  const QString leaf = cleanAcc.isEmpty() ? QStringLiteral("MiDrive") : cleanAcc;
+
+  QString base = baseLocation.trimmed();
+  if (base.isEmpty() || base == QStringLiteral("~")) {
+    base = QDir::homePath();
+  } else if (base.startsWith(QStringLiteral("~/"))) {
+    base = QDir::homePath() + base.mid(1);
+  }
+  base = QDir::cleanPath(base);
+
+  QString omagdriveRoot;
+  if (QFileInfo(base).fileName() == QStringLiteral("OmaGDrive")) {
+    omagdriveRoot = base;
+  } else if (base == QStringLiteral("/")) {
+    omagdriveRoot = QStringLiteral("/OmaGDrive");
+  } else {
+    omagdriveRoot = base + QStringLiteral("/OmaGDrive");
+  }
+  return omagdriveRoot + QStringLiteral("/") + leaf;
+}
+
+QString DriveManager::urlToLocalPath(const QString &urlStr) const {
+  const QUrl url(urlStr);
+  if (url.isLocalFile()) return QDir::cleanPath(url.toLocalFile());
+  return QDir::cleanPath(urlStr.trimmed());
 }
 
 QString DriveManager::addAccount(
@@ -870,9 +898,22 @@ QString DriveManager::addAccount(
   }
   acc.id = id;
   acc.remote = normalizeRemoteWithColon(remote);
-  acc.localPath = customLocalPath.trimmed().isEmpty() ? suggestedLocalPath(acc.name) : customLocalPath.trimmed();
-  if (acc.localPath.startsWith(QStringLiteral("~/"))) {
-    acc.localPath = QDir::homePath() + acc.localPath.mid(1);
+  const QString rawCustom = customLocalPath.trimmed();
+  if (rawCustom.isEmpty()) {
+    acc.localPath = resolveAccountPath(QString(), acc.name);
+  } else {
+    QString expanded = rawCustom;
+    if (expanded.startsWith(QStringLiteral("~/"))) {
+      expanded = QDir::homePath() + expanded.mid(1);
+    }
+    expanded = QDir::cleanPath(expanded);
+    // Always guarantee the .../OmaGDrive/<accountName> structure
+    const QString parentName = QFileInfo(QFileInfo(expanded).absolutePath()).fileName();
+    if (parentName == QStringLiteral("OmaGDrive")) {
+      acc.localPath = expanded;
+    } else {
+      acc.localPath = resolveAccountPath(expanded, acc.name);
+    }
   }
   acc.mode = (mode == QStringLiteral("mount")) ? QStringLiteral("mount") : QStringLiteral("bisync");
   acc.intervalMinutes = qBound(5, intervalMinutes, 120);

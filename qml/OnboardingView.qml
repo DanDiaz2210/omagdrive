@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Dialogs
 import QtQuick.Layouts
 
 ScrollView {
@@ -13,8 +14,7 @@ ScrollView {
   property string selectedMode: "bisync" // "bisync" | "mount"
   property int selectedInterval: 5
   property bool autoSyncEnabled: true
-  property bool useCustomPath: false
-  property string customPath: ""
+  property string baseLocation: "" // empty = $HOME (always creates <base>/OmaGDrive/<name>)
   property string authMethod: "custom_api" // "custom_api" | "quick"
   property string customClientId: ""
   property string customClientSecret: ""
@@ -672,28 +672,63 @@ ScrollView {
           ColumnLayout {
             Layout.fillWidth: true
             spacing: 4
-            Text {
-              text: "Carpeta en tu equipo"
-              color: Theme.muted
-              font.family: Theme.fontFamily
-              font.pixelSize: 11
-            }
-            TextField {
-              id: folderField
+            RowLayout {
               Layout.fillWidth: true
-              text: root.useCustomPath ? root.customPath : Drive.suggestedLocalPath(root.accountName)
-              onTextEdited: {
-                root.useCustomPath = true
-                root.customPath = text
+              spacing: 6
+              Text {
+                Layout.fillWidth: true
+                text: "Carpeta en tu equipo (siempre dentro de OmaGDrive)"
+                color: Theme.muted
+                font.family: Theme.fontFamily
+                font.pixelSize: 11
+                elide: Text.ElideRight
               }
-              color: Theme.foreground
-              font.family: Theme.monoFamily
-              font.pixelSize: 12
-              background: Rectangle {
+            }
+            RowLayout {
+              Layout.fillWidth: true
+              spacing: 6
+
+              Rectangle {
+                Layout.fillWidth: true
+                height: accNameField.implicitHeight
                 radius: 6
                 color: Theme.surfaceDeep
                 border.width: 1
-                border.color: folderField.activeFocus ? Theme.accent : Theme.border
+                border.color: Theme.border
+
+                Text {
+                  anchors.fill: parent
+                  anchors.leftMargin: 10
+                  anchors.rightMargin: 10
+                  verticalAlignment: Text.AlignVCenter
+                  text: Drive.resolveAccountPath(root.baseLocation, root.accountName)
+                  color: Theme.muted
+                  font.family: Theme.monoFamily
+                  font.pixelSize: 11
+                  elide: Text.ElideMiddle
+                }
+              }
+
+              Button {
+                text: "Cambiar disco…"
+                font.family: Theme.fontFamily
+                font.pixelSize: 11
+                leftPadding: 10
+                rightPadding: 10
+                onClicked: onbFolderDialog.open()
+                background: Rectangle {
+                  radius: 6
+                  color: parent.hovered ? Theme.surfaceHover : Theme.surfaceDeep
+                  border.width: 1
+                  border.color: Theme.border
+                }
+                contentItem: Text {
+                  text: parent.text
+                  color: Theme.foreground
+                  font: parent.font
+                  horizontalAlignment: Text.AlignHCenter
+                  verticalAlignment: Text.AlignVCenter
+                }
               }
             }
           }
@@ -934,7 +969,7 @@ ScrollView {
             root.errorMessage = "Elige un nombre para la carpeta de esta cuenta."
             return
           }
-          var dest = root.useCustomPath ? root.customPath : Drive.suggestedLocalPath(root.accountName)
+          var dest = Drive.resolveAccountPath(root.baseLocation, root.accountName)
           Drive.addAccount(
             root.accountName,
             root.selectedRemote,
@@ -964,5 +999,14 @@ ScrollView {
 
   ApiGuideDialog {
     id: onboardingApiGuide
+  }
+
+  FolderDialog {
+    id: onbFolderDialog
+    title: "Elige el disco o carpeta base (se creará /OmaGDrive dentro)"
+    onAccepted: {
+      var local = Drive.urlToLocalPath(selectedFolder)
+      if (local !== "") root.baseLocation = local
+    }
   }
 }

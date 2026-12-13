@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Dialogs
 import QtQuick.Layouts
 
 Dialog {
@@ -15,6 +16,7 @@ Dialog {
   property string mode: "bisync"
   property int intervalMinutes: 15
   property bool autoEnabled: true
+  property string baseLocation: "" // empty = $HOME (always creates <base>/OmaGDrive/<name>)
   property string authMethod: "custom_api" // "custom_api" | "quick"
   property string customClientId: ""
   property string customClientSecret: ""
@@ -29,6 +31,7 @@ Dialog {
     mode = "bisync"
     intervalMinutes = 15
     autoEnabled = true
+    baseLocation = ""
     showClientSecret = false
     errorText = ""
     Drive.refreshEnvironment()
@@ -87,13 +90,42 @@ Dialog {
       font.bold: true
     }
 
-    Text {
+    RowLayout {
       Layout.fillWidth: true
-      text: "Se creará su propia subcarpeta en " + Drive.suggestedLocalPath(dlg.accName)
-      color: Theme.muted
-      font.family: Theme.monoFamily
-      font.pixelSize: 11
-      elide: Text.ElideMiddle
+      spacing: 8
+
+      Text {
+        Layout.fillWidth: true
+        text: Drive.resolveAccountPath(dlg.baseLocation, dlg.accName)
+        color: Theme.muted
+        font.family: Theme.monoFamily
+        font.pixelSize: 11
+        elide: Text.ElideMiddle
+      }
+
+      Button {
+        text: "Cambiar disco…"
+        font.family: Theme.fontFamily
+        font.pixelSize: 10
+        leftPadding: 8
+        rightPadding: 8
+        topPadding: 3
+        bottomPadding: 3
+        onClicked: dlgFolderDialog.open()
+        background: Rectangle {
+          radius: 5
+          color: parent.hovered ? Theme.surfaceHover : Theme.surface
+          border.width: 1
+          border.color: Theme.border
+        }
+        contentItem: Text {
+          text: parent.text
+          color: Theme.foreground
+          font: parent.font
+          horizontalAlignment: Text.AlignHCenter
+          verticalAlignment: Text.AlignVCenter
+        }
+      }
     }
 
     // Account name
@@ -635,7 +667,8 @@ Dialog {
         font.pixelSize: 12
         font.bold: true
         onClicked: {
-          Drive.addAccount(dlg.accName, dlg.selectedRemote, dlg.mode, dlg.intervalMinutes, dlg.autoEnabled, "", true, dlg.detectedEmail)
+          var dest = Drive.resolveAccountPath(dlg.baseLocation, dlg.accName)
+          Drive.addAccount(dlg.accName, dlg.selectedRemote, dlg.mode, dlg.intervalMinutes, dlg.autoEnabled, dest, true, dlg.detectedEmail)
           dlg.close()
         }
         background: Rectangle {
@@ -656,5 +689,14 @@ Dialog {
 
   ApiGuideDialog {
     id: addApiGuide
+  }
+
+  FolderDialog {
+    id: dlgFolderDialog
+    title: "Elige el disco o carpeta base (se creará /OmaGDrive dentro)"
+    onAccepted: {
+      var local = Drive.urlToLocalPath(selectedFolder)
+      if (local !== "") dlg.baseLocation = local
+    }
   }
 }

@@ -64,6 +64,8 @@ public:
   Q_INVOKABLE void lookupRemoteEmail(const QString &remoteName);
 
   Q_INVOKABLE QString suggestedLocalPath(const QString &accountName) const;
+  Q_INVOKABLE QString resolveAccountPath(const QString &baseLocation, const QString &accountName) const;
+  Q_INVOKABLE QString urlToLocalPath(const QString &urlStr) const;
   Q_INVOKABLE QString addAccount(
     const QString &name,
     const QString &remote,
