@@ -15,7 +15,7 @@ ScrollView {
   property bool autoSyncEnabled: true
   property bool useCustomPath: false
   property string customPath: ""
-  property string authMethod: "quick" // "quick" | "custom_api"
+  property string authMethod: "custom_api" // "custom_api" | "quick"
   property string customClientId: ""
   property string customClientSecret: ""
   property bool showClientSecret: false
@@ -265,75 +265,7 @@ ScrollView {
           Layout.fillWidth: true
           spacing: 10
 
-          // Option 1: Quick 1-click OAuth
-          Rectangle {
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            implicitHeight: Math.max(authQuickCol.implicitHeight, authApiCol.implicitHeight) + 20
-            radius: 8
-            color: root.authMethod === "quick" ? Theme.surfaceHover : Theme.surfaceDeep
-            border.width: root.authMethod === "quick" ? 1.5 : 1
-            border.color: root.authMethod === "quick" ? Theme.accent : Theme.border
-
-            ColumnLayout {
-              id: authQuickCol
-              anchors.left: parent.left
-              anchors.right: parent.right
-              anchors.top: parent.top
-              anchors.margins: 10
-              spacing: 4
-
-              RowLayout {
-                Layout.fillWidth: true
-                spacing: 6
-
-                Rectangle {
-                  width: 12
-                  height: 12
-                  radius: 6
-                  color: "transparent"
-                  border.width: 1.5
-                  border.color: root.authMethod === "quick" ? Theme.accent : Theme.muted
-
-                  Rectangle {
-                    anchors.centerIn: parent
-                    width: 6
-                    height: 6
-                    radius: 3
-                    visible: root.authMethod === "quick"
-                    color: Theme.accent
-                  }
-                }
-
-                Text {
-                  Layout.fillWidth: true
-                  text: "Inicio rápido (1 clic)"
-                  color: Theme.foreground
-                  font.family: Theme.fontFamily
-                  font.pixelSize: 12
-                  font.bold: true
-                  elide: Text.ElideRight
-                }
-              }
-
-              Text {
-                Layout.fillWidth: true
-                text: "Inicia sesión directo en tu navegador sin configurar nada extra. Usa el límite global compartido de rclone."
-                color: Theme.muted
-                font.family: Theme.fontFamily
-                font.pixelSize: 11
-                wrapMode: Text.WordWrap
-              }
-            }
-
-            MouseArea {
-              anchors.fill: parent
-              cursorShape: Qt.PointingHandCursor
-              onClicked: root.authMethod = "quick"
-            }
-          }
-
-          // Option 2: Custom Google Drive API (Recommended)
+          // Option 1: Custom Google Drive API (Recommended & default)
           Rectangle {
             Layout.fillWidth: true
             Layout.fillHeight: true
@@ -398,6 +330,74 @@ ScrollView {
               anchors.fill: parent
               cursorShape: Qt.PointingHandCursor
               onClicked: root.authMethod = "custom_api"
+            }
+          }
+
+          // Option 2: Direct Google login (limited global rclone quota)
+          Rectangle {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            implicitHeight: Math.max(authQuickCol.implicitHeight, authApiCol.implicitHeight) + 20
+            radius: 8
+            color: root.authMethod === "quick" ? Theme.surfaceHover : Theme.surfaceDeep
+            border.width: root.authMethod === "quick" ? 1.5 : 1
+            border.color: root.authMethod === "quick" ? Theme.accent : Theme.border
+
+            ColumnLayout {
+              id: authQuickCol
+              anchors.left: parent.left
+              anchors.right: parent.right
+              anchors.top: parent.top
+              anchors.margins: 10
+              spacing: 4
+
+              RowLayout {
+                Layout.fillWidth: true
+                spacing: 6
+
+                Rectangle {
+                  width: 12
+                  height: 12
+                  radius: 6
+                  color: "transparent"
+                  border.width: 1.5
+                  border.color: root.authMethod === "quick" ? Theme.accent : Theme.muted
+
+                  Rectangle {
+                    anchors.centerIn: parent
+                    width: 6
+                    height: 6
+                    radius: 3
+                    visible: root.authMethod === "quick"
+                    color: Theme.accent
+                  }
+                }
+
+                Text {
+                  Layout.fillWidth: true
+                  text: "Correo y contraseña · Limitado"
+                  color: Theme.foreground
+                  font.family: Theme.fontFamily
+                  font.pixelSize: 12
+                  font.bold: true
+                  elide: Text.ElideRight
+                }
+              }
+
+              Text {
+                Layout.fillWidth: true
+                text: "Limitado: usa el límite global de rclone. Inicia sesión en tu cuenta de Google desde tu navegador."
+                color: Theme.muted
+                font.family: Theme.fontFamily
+                font.pixelSize: 11
+                wrapMode: Text.WordWrap
+              }
+            }
+
+            MouseArea {
+              anchors.fill: parent
+              cursorShape: Qt.PointingHandCursor
+              onClicked: root.authMethod = "quick"
             }
           }
         }

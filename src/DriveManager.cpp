@@ -681,7 +681,7 @@ void DriveManager::startOAuthConnect(const QString &remoteName, const QString &c
     emit oauthFinished(
       false,
       QString(),
-      QStringLiteral("Completa tanto el Client ID como el Client Secret, o deja ambos vacíos para usar el inicio rápido.")
+      QStringLiteral("Completa tanto el Client ID como el Client Secret, o elige Correo y contraseña para usar la API global de rclone.")
     );
     return;
   }

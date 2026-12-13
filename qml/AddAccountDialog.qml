@@ -15,7 +15,7 @@ Dialog {
   property string mode: "bisync"
   property int intervalMinutes: 15
   property bool autoEnabled: true
-  property string authMethod: "quick" // "quick" | "custom_api"
+  property string authMethod: "custom_api" // "custom_api" | "quick"
   property string customClientId: ""
   property string customClientSecret: ""
   property bool showClientSecret: false
@@ -32,13 +32,12 @@ Dialog {
     showClientSecret = false
     errorText = ""
     Drive.refreshEnvironment()
+    authMethod = "custom_api"
     if (Drive.hasSavedCustomApi) {
       var saved = Drive.firstSavedCustomApi()
-      authMethod = "custom_api"
       customClientId = saved.clientId ? saved.clientId : ""
       customClientSecret = saved.clientSecret ? saved.clientSecret : ""
     } else {
-      authMethod = "quick"
       customClientId = ""
       customClientSecret = ""
     }
@@ -177,68 +176,6 @@ Dialog {
         Layout.fillWidth: true
         implicitHeight: Math.max(dlgQuickCol.implicitHeight, dlgApiOptCol.implicitHeight) + 16
         radius: 8
-        color: dlg.authMethod === "quick" ? Theme.surfaceHover : Theme.surfaceDeep
-        border.width: dlg.authMethod === "quick" ? 1.5 : 1
-        border.color: dlg.authMethod === "quick" ? Theme.accent : Theme.border
-
-        ColumnLayout {
-          id: dlgQuickCol
-          anchors.left: parent.left
-          anchors.right: parent.right
-          anchors.top: parent.top
-          anchors.margins: 8
-          spacing: 3
-
-          RowLayout {
-            Layout.fillWidth: true
-            spacing: 6
-            Rectangle {
-              width: 11
-              height: 11
-              radius: 5.5
-              color: "transparent"
-              border.width: 1.5
-              border.color: dlg.authMethod === "quick" ? Theme.accent : Theme.muted
-              Rectangle {
-                anchors.centerIn: parent
-                width: 5
-                height: 5
-                radius: 2.5
-                visible: dlg.authMethod === "quick"
-                color: Theme.accent
-              }
-            }
-            Text {
-              Layout.fillWidth: true
-              text: "Inicio rápido (1 clic)"
-              color: Theme.foreground
-              font.family: Theme.fontFamily
-              font.pixelSize: 11
-              font.bold: true
-            }
-          }
-
-          Text {
-            Layout.fillWidth: true
-            text: "Directo en navegador (cuota compartida de rclone)."
-            color: Theme.muted
-            font.family: Theme.fontFamily
-            font.pixelSize: 10
-            wrapMode: Text.WordWrap
-          }
-        }
-
-        MouseArea {
-          anchors.fill: parent
-          cursorShape: Qt.PointingHandCursor
-          onClicked: dlg.authMethod = "quick"
-        }
-      }
-
-      Rectangle {
-        Layout.fillWidth: true
-        implicitHeight: Math.max(dlgQuickCol.implicitHeight, dlgApiOptCol.implicitHeight) + 16
-        radius: 8
         color: dlg.authMethod === "custom_api" ? Theme.surfaceHover : Theme.surfaceDeep
         border.width: dlg.authMethod === "custom_api" ? 1.5 : 1
         border.color: dlg.authMethod === "custom_api" ? Theme.accent : Theme.border
@@ -282,7 +219,7 @@ Dialog {
 
           Text {
             Layout.fillWidth: true
-            text: "Tu Client ID de Google Cloud (cuota dedicada)."
+            text: "Tu Client ID de Google Cloud (gratis y cuota dedicada)."
             color: Theme.muted
             font.family: Theme.fontFamily
             font.pixelSize: 10
@@ -294,6 +231,68 @@ Dialog {
           anchors.fill: parent
           cursorShape: Qt.PointingHandCursor
           onClicked: dlg.authMethod = "custom_api"
+        }
+      }
+
+      Rectangle {
+        Layout.fillWidth: true
+        implicitHeight: Math.max(dlgQuickCol.implicitHeight, dlgApiOptCol.implicitHeight) + 16
+        radius: 8
+        color: dlg.authMethod === "quick" ? Theme.surfaceHover : Theme.surfaceDeep
+        border.width: dlg.authMethod === "quick" ? 1.5 : 1
+        border.color: dlg.authMethod === "quick" ? Theme.accent : Theme.border
+
+        ColumnLayout {
+          id: dlgQuickCol
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.top: parent.top
+          anchors.margins: 8
+          spacing: 3
+
+          RowLayout {
+            Layout.fillWidth: true
+            spacing: 6
+            Rectangle {
+              width: 11
+              height: 11
+              radius: 5.5
+              color: "transparent"
+              border.width: 1.5
+              border.color: dlg.authMethod === "quick" ? Theme.accent : Theme.muted
+              Rectangle {
+                anchors.centerIn: parent
+                width: 5
+                height: 5
+                radius: 2.5
+                visible: dlg.authMethod === "quick"
+                color: Theme.accent
+              }
+            }
+            Text {
+              Layout.fillWidth: true
+              text: "Correo y contraseña · Limitado"
+              color: Theme.foreground
+              font.family: Theme.fontFamily
+              font.pixelSize: 11
+              font.bold: true
+            }
+          }
+
+          Text {
+            Layout.fillWidth: true
+            text: "Limitado: usa el límite global de rclone desde tu navegador."
+            color: Theme.muted
+            font.family: Theme.fontFamily
+            font.pixelSize: 10
+            wrapMode: Text.WordWrap
+          }
+        }
+
+        MouseArea {
+          anchors.fill: parent
+          cursorShape: Qt.PointingHandCursor
+          onClicked: dlg.authMethod = "quick"
         }
       }
     }
