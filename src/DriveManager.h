@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QFileSystemWatcher>
 #include <QHash>
 #include <QNetworkAccessManager>
 #include <QObject>
@@ -87,7 +88,8 @@ public:
   Q_INVOKABLE QString formatBytes(double bytes) const;
   Q_INVOKABLE QString formatRelativeTime(double timestampMs) const;
 
-  // Safe CLI uninstall: performs final sync/flush of every account before removing OmaGDrive
+  // Safe CLI helpers (used by systemd timers & terminal)
+  int runCliSync(const QString &id, const QString &mode = QStringLiteral("bisync"), bool notifyOnSuccess = false);
   int runCliUninstall(bool force = false);
 
 signals:
@@ -188,5 +190,6 @@ private:
   QString m_oauthStatus;
   QHash<QString, QProcess *> m_syncProcs;
   QHash<QString, QProcess *> m_quotaProcs;
+  QFileSystemWatcher m_configWatcher;
   QTimer m_pollTimer;
 };

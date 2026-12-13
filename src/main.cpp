@@ -13,23 +13,42 @@ int main(int argc, char *argv[]) {
   bool wantHelp = false;
   bool wantUninstall = false;
   bool forceFlag = false;
+  bool wantSync = false;
+  QString syncId;
+  QString syncMode = QStringLiteral("bisync");
+  bool notifySuccess = false;
 
   for (int i = 1; i < argc; ++i) {
     const QString arg = QString::fromLocal8Bit(argv[i]);
     if (arg == QStringLiteral("--help") || arg == QStringLiteral("-h")) wantHelp = true;
     else if (arg == QStringLiteral("--uninstall")) wantUninstall = true;
     else if (arg == QStringLiteral("--force")) forceFlag = true;
+    else if (arg == QStringLiteral("--dry-run")) syncMode = QStringLiteral("dry-run");
+    else if (arg == QStringLiteral("--resync")) syncMode = QStringLiteral("resync");
+    else if (arg == QStringLiteral("--notify")) notifySuccess = true;
+    else if (arg == QStringLiteral("--sync") && i + 1 < argc) {
+      wantSync = true;
+      syncId = QString::fromLocal8Bit(argv[++i]);
+    }
   }
 
   if (wantHelp) {
     QTextStream out(stdout);
     out << "OmaGDrive - Gestor nativo de Google Drive (rclone) para Omarchy\n\n"
         << "Uso:\n"
-        << "  omagdrive                  Abre la aplicación gráfica\n"
-        << "  omagdrive --uninstall      Sincroniza cambios pendientes y desinstala OmaGDrive\n"
+        << "  omagdrive                      Abre la aplicación gráfica\n"
+        << "  omagdrive --sync <id>          Ejecuta bisync seguro y actualiza el estado\n"
+        << "  omagdrive --uninstall          Sincroniza cambios pendientes y desinstala OmaGDrive\n"
         << "  omagdrive --uninstall --force  Desinstala incluso si alguna sincronización falla\n"
-        << "  omagdrive --help           Muestra esta ayuda\n";
+        << "  omagdrive --help               Muestra esta ayuda\n";
     return 0;
+  }
+
+  if (wantSync) {
+    QCoreApplication cliApp(argc, argv);
+    cliApp.setApplicationName(QStringLiteral("OmaGDrive"));
+    DriveManager drive;
+    return drive.runCliSync(syncId, syncMode, notifySuccess);
   }
 
   if (wantUninstall) {

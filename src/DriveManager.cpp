@@ -56,6 +56,38 @@ DriveManager::DriveManager(QObject *parent)
     scanFolderIntegrity();
   });
   m_pollTimer.start(8000);
+
+  // Watch accounts.json so background systemd timer syncs refresh the GUI live
+  if (QFileInfo::exists(configPath())) m_configWatcher.addPath(configPath());
+  m_configWatcher.addPath(QFileInfo(configPath()).absolutePath());
+  auto reloadFromExternal = [this]() {
+    QTimer::singleShot(150, this, [this]() {
+      if (QFileInfo::exists(configPath()) && !m_configWatcher.files().contains(configPath())) {
+        m_configWatcher.addPath(configPath());
+      }
+      // Preserve live in-memory busy/log states while merging persisted timestamps/status
+      QHash<QString, Account> liveState;
+      for (const auto &a : m_accounts) liveState.insert(a.id, a);
+      loadConfig();
+      for (auto &a : m_accounts) {
+        if (liveState.contains(a.id)) {
+          const Account &prev = liveState[a.id];
+          a.busy = prev.busy;
+          a.busyMode = prev.busyMode;
+          a.progressPercent = prev.progressPercent;
+          a.progressTransferred = prev.progressTransferred;
+          a.progressSpeed = prev.progressSpeed;
+          a.progressEta = prev.progressEta;
+          a.progressFile = prev.progressFile;
+          a.logLines = prev.logLines;
+        }
+      }
+      refreshMountStates();
+      emit accountsChanged();
+    });
+  };
+  connect(&m_configWatcher, &QFileSystemWatcher::fileChanged, this, reloadFromExternal);
+  connect(&m_configWatcher, &QFileSystemWatcher::directoryChanged, this, reloadFromExternal);
 }
 
 DriveManager::~DriveManager() {
@@ -1458,35 +1490,23 @@ void DriveManager::syncSystemdUnitsFor(const Account &acc) {
     runSystemctl({QStringLiteral("--user"), QStringLiteral("disable"), QStringLiteral("--now"), mountSvc});
     QFile::remove(systemdUserDir() + QStringLiteral("/") + mountSvc);
 
-    auto sq = [](QString s) {
-      s.replace(QStringLiteral("'"), QStringLiteral("'\\''"));
-      return QStringLiteral("'") + s + QStringLiteral("'");
-    };
-
-    QString innerCmd = QStringLiteral("if [ ! -d %1 ] || [ ! -f %2 ]; then notify-send -a OmaGDrive -u critical %3 %4; exit 98; fi; ")
-                           .arg(sq(acc.localPath),
-                                sq(QDir(acc.localPath).filePath(QLatin1String(kMarkerFileName))),
-                                sq(QStringLiteral("OmaGDrive · %1").arg(acc.name)),
-                                sq(QStringLiteral("Carpeta renombrada o movida. Abre OmaGDrive para actualizar la ruta.")));
-
-    innerCmd += QStringLiteral("exec /usr/bin/flock -n /tmp/omagdrive-%1.lock /usr/bin/rclone bisync %2 %3 --check-first --verbose --fast-list --exclude %4")
-                    .arg(acc.id, sq(acc.remote), sq(acc.localPath), sq(QLatin1String(kMarkerFileName)));
-    for (const QString &ex : acc.excludes) {
-      innerCmd += QStringLiteral(" --exclude %1").arg(sq(ex));
+    QString binPath = QCoreApplication::applicationFilePath();
+    if (!QFileInfo(binPath).isExecutable() || binPath.contains(QStringLiteral("/build/"))) {
+      const QString localBin = QDir::homePath() + QStringLiteral("/.local/bin/omagdrive");
+      const QString pathBin = QStandardPaths::findExecutable(QStringLiteral("omagdrive"));
+      if (QFileInfo(localBin).isExecutable()) binPath = localBin;
+      else if (!pathBin.isEmpty()) binPath = pathBin;
     }
 
     QFile sf(systemdUserDir() + QStringLiteral("/") + bisyncSvc);
     if (sf.open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate)) {
       QTextStream out(&sf);
-      QString systemdEscaped = innerCmd;
-      systemdEscaped.replace(QStringLiteral("\\"), QStringLiteral("\\\\"));
-      systemdEscaped.replace(QStringLiteral("\""), QStringLiteral("\\\""));
       out << "[Unit]\n"
           << "Description=OmaGDrive Bisync (" << acc.name << ")\n"
           << "After=network-online.target\n\n"
           << "[Service]\n"
           << "Type=oneshot\n"
-          << "ExecStart=/usr/bin/bash -c \"" << systemdEscaped << "\"\n";
+          << "ExecStart=\"" << binPath << "\" --sync \"" << acc.id << "\"\n";
     }
 
     const QString calendar = (acc.intervalMinutes >= 60)
@@ -1554,6 +1574,64 @@ void DriveManager::removeSystemdUnitsFor(const QString &id) {
   QFile::remove(systemdUserDir() + QStringLiteral("/") + bisyncTimer);
   QFile::remove(systemdUserDir() + QStringLiteral("/") + mountSvc);
   runSystemctl({QStringLiteral("--user"), QStringLiteral("daemon-reload")});
+}
+
+int DriveManager::runCliSync(const QString &id, const QString &mode, bool notifyOnSuccess) {
+  const int idx = findAccountIndex(id);
+  if (idx < 0) {
+    QTextStream(stderr) << "OmaGDrive: cuenta no encontrada: " << id << "\n";
+    return 2;
+  }
+
+  Account &acc = m_accounts[idx];
+  if (!verifyBisyncFolderPresent(acc)) {
+    acc.lastStatus = QStringLiteral("error");
+    acc.lastSummary = acc.detectedRenamedName.isEmpty()
+                          ? QStringLiteral("Carpeta local no encontrada. Sincronización detenida por seguridad.")
+                          : QStringLiteral("Carpeta renombrada a '%1'. Abre OmaGDrive para adoptar el nuevo nombre.").arg(acc.detectedRenamedName);
+    saveConfig();
+    sendNotification(QStringLiteral("OmaGDrive · %1").arg(acc.name), acc.lastSummary, true);
+    QTextStream(stderr) << acc.lastSummary << "\n";
+    return 98;
+  }
+
+  QString output;
+  const int code = runBisyncBlocking(acc, mode, &output);
+  if (!output.isEmpty()) {
+    QTextStream(stdout) << output;
+    if (!output.endsWith('\n')) QTextStream(stdout) << "\n";
+  }
+
+  if (code == 0) {
+    if (mode != QStringLiteral("dry-run")) {
+      acc.lastStatus = QStringLiteral("ok");
+      acc.lastSyncMs = QDateTime::currentMSecsSinceEpoch();
+      acc.lastSummary = (mode == QStringLiteral("resync"))
+                            ? QStringLiteral("Recuperación (--resync) completada")
+                            : QStringLiteral("Sincronizado correctamente");
+      saveConfig();
+    }
+    if (notifyOnSuccess) {
+      sendNotification(QStringLiteral("OmaGDrive · %1").arg(acc.name),
+                       mode == QStringLiteral("dry-run")
+                           ? QStringLiteral("Simulación completada sin modificar archivos")
+                           : acc.lastSummary,
+                       false);
+    }
+  } else if (code == 99) {
+    if (notifyOnSuccess) {
+      sendNotification(QStringLiteral("OmaGDrive · %1").arg(acc.name),
+                       QStringLiteral("Ya hay una sincronización en curso"), false);
+    }
+  } else {
+    acc.lastStatus = QStringLiteral("error");
+    acc.lastSyncMs = QDateTime::currentMSecsSinceEpoch();
+    acc.lastSummary = QStringLiteral("Error al sincronizar (código %1)").arg(code);
+    saveConfig();
+    sendNotification(QStringLiteral("OmaGDrive · %1").arg(acc.name), acc.lastSummary, true);
+  }
+
+  return code;
 }
 
 int DriveManager::runCliUninstall(bool force) {

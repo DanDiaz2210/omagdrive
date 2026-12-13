@@ -276,19 +276,8 @@ Item {
     ]
     liveSummary = logLines[0]
 
-    var lock = "/tmp/omagdrive-" + acc.id + ".lock"
     var extra = m === "dry-run" ? " --dry-run" : (m === "resync" ? " --resync" : "")
-    var marker = String(acc.localPath || "") + "/.omagdrive-id"
-    var cmd = "if [ ! -d " + shellSingleQuote(acc.localPath) + " ] || [ ! -f " + shellSingleQuote(marker) + " ]; then exit 98; fi; "
-      + "/usr/bin/flock -E 99 -n " + shellSingleQuote(lock)
-      + " /usr/bin/rclone bisync " + shellSingleQuote(acc.remote) + " " + shellSingleQuote(acc.localPath)
-      + " --check-first --verbose --fast-list --exclude '.omagdrive-id'" + extra
-    if (Array.isArray(acc.excludes)) {
-      for (var i = 0; i < acc.excludes.length; i++) {
-        cmd += " --exclude " + shellSingleQuote(acc.excludes[i])
-      }
-    }
-    cmd += " 2>&1"
+    var cmd = "omagdrive --sync " + shellSingleQuote(acc.id) + extra + " 2>&1"
     syncProc.command = ["bash", "-c", cmd]
     syncProc.running = true
   }
