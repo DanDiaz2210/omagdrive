@@ -1125,7 +1125,7 @@ ScrollView {
           spacing: 6
 
           Text {
-            text: (root.showExcludes ? "▾ " : "▸ ") + "Patrones excluidos (.git, node_modules, etc.)"
+            text: (root.showExcludes ? "▾ " : "▸ ") + "Patrones excluidos (.git, node_modules, workspace.json, etc.)"
             color: Theme.muted
             font.family: Theme.fontFamily
             font.pixelSize: 11
@@ -1144,7 +1144,7 @@ ScrollView {
             TextArea {
               id: excludesArea
               Layout.fillWidth: true
-              Layout.preferredHeight: 68
+              Layout.preferredHeight: 96
               text: root.account ? root.account.excludesText : ""
               color: Theme.foreground
               font.family: Theme.monoFamily

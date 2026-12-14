@@ -128,7 +128,13 @@ private:
     QString mode = QStringLiteral("bisync"); // "bisync" | "mount"
     int intervalMinutes = 5;
     bool autoEnabled = true;
-    QStringList excludes = {QStringLiteral(".git/**"), QStringLiteral("node_modules/**"), QStringLiteral("*.tmp")};
+    QStringList excludes = {
+        QStringLiteral(".git/**"),
+        QStringLiteral("node_modules/**"),
+        QStringLiteral("*.tmp"),
+        QStringLiteral("**/.obsidian/workspace.json"),
+        QStringLiteral("**/.obsidian/workspace-mobile.json")
+    };
     QString lastStatus = QStringLiteral("idle"); // "idle" | "ok" | "error"
     qint64 lastSyncMs = 0;
     QString lastSummary = QStringLiteral("Listo");
